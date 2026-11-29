@@ -1,33 +1,44 @@
 [submodule "aw-core"]
 	path = aw-core
-	url = https://github.com/ActivityWatch/aw-core.git
+	url = https://github.com/MrVaylis/aw-core.git
+	branch = master
 [submodule "aw-client"]
 	path = aw-client
-	url = https://github.com/ActivityWatch/aw-client.git
+	url = https://github.com/MrVaylis/aw-client.git
+	branch = master
 [submodule "aw-server"]
 	path = aw-server
-	url = https://github.com/ActivityWatch/aw-server.git
+	url = https://github.com/MrVaylis/aw-server.git
+	branch = master
 [submodule "aw-watcher-afk"]
 	path = aw-watcher-afk
-	url = https://github.com/ActivityWatch/aw-watcher-afk.git
+	url = https://github.com/MrVaylis/aw-watcher-afk.git
+	branch = master
 [submodule "aw-qt"]
 	path = aw-qt
-	url = https://github.com/ActivityWatch/aw-qt.git
+	url = https://github.com/MrVaylis/aw-qt.git
+	branch = master
 [submodule "aw-watcher-window"]
 	path = aw-watcher-window
-	url = https://github.com/ActivityWatch/aw-watcher-window.git
+	url = https://github.com/MrVaylis/aw-watcher-window.git
+	branch = master
 [submodule "aw-server-rust"]
 	path = aw-server-rust
-	url = https://github.com/ActivityWatch/aw-server-rust.git
+	url = https://github.com/MrVaylis/aw-server-rust.git
+	branch = master
 [submodule "aw-watcher-input"]
 	path = aw-watcher-input
-	url = https://github.com/ActivityWatch/aw-watcher-input.git
+	url = https://github.com/MrVaylis/aw-watcher-input.git
+	branch = master
 [submodule "aw-tauri"]
 	path = aw-tauri
-	url = https://github.com/activitywatch/aw-tauri
+	url = https://github.com/MrVaylis/aw-tauri.git
+	branch = master
 [submodule "awatcher"]
 	path = awatcher
-	url = https://github.com/2e3s/awatcher
+	url = https://github.com/MrVaylis/awatcher.git
+	branch = main
 [submodule "aw-notify"]
 	path = aw-notify
-	url = https://github.com/ActivityWatch/aw-notify-rs.git
+	url = https://github.com/MrVaylis/aw-notify-rs.git
+	branch = master

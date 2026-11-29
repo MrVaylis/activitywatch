@@ -1,0 +1,12 @@
+# Скопируйте этот файл в paths.toml в системном каталоге конфигурации ActivityWatch.
+# Windows: %LOCALAPPDATA%/activitywatch/paths.toml
+# Linux: $XDG_CONFIG_HOME/activitywatch/paths.toml (обычно ~/.config)
+# macOS: ~/Library/Application Support/activitywatch/paths.toml
+# Все пути абсолютные; используйте одинарные кавычки или прямые слеши.
+# Перед переключением остановите ActivityWatch и перенесите существующие данные.
+[paths]
+# root = 'D:/ActivityWatch'
+# data = 'E:/ActivityWatch/data'
+# logs = 'F:/ActivityWatch/logs'
+# config = 'D:/ActivityWatch/config'
+# cache = 'D:/ActivityWatch/cache'
