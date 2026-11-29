@@ -65,6 +65,17 @@ $run = Join-Path $env:TEMP 'aw-baseline-smoke-unique'
 
 `COMPLETE` подтверждает только этот ограниченный synthetic smoke. Он не закрывает workload matrix, comparative baseline или G0. Semantic event key переводит timestamp в UTC и приводит его к миллисекундной точности в соответствии с `aw_core.models._timestamp_parse`. Fixture может содержать микросекунды, но Python `Event` намеренно отбрасывает точность ниже миллисекунды.
 
+### Фактические локальные прогоны 29.11.2026
+
+Текущий harness `f3fc77e9ddcda762f8d2eb62869b806d468e75bcf2423600da1ca9bb05b3c9b0` прошёл два ограниченных прогона на Windows 10, Python 3.12.10, 16 logical CPUs и 32 GiB RAM. Оба отчёта находятся вне checkout в `%TEMP%`.
+
+| Fixture / режим | Результат | Проверки |
+|---|---|---|
+| `smoke`, seed 42, 24 события, 1 запуск, import/export включён | `COMPLETE`, 21.875 s, 150 workload requests и 5 import/export requests | 0 unexpected statuses, semantic readback, SQLite integrity `ok`, cross-origin import без побочного эффекта, import/export semantic signature совпадает, cleanup `true` |
+| `large`, seed 42, 10 000 000 событий, 1 запуск | `COMPLETE`, 495.61 s, 142 requests | 0 unexpected statuses, semantic readback, SQLite integrity `ok`, cleanup `true`, 15/15 artifact hashes перепроверены |
+
+Для smoke измерено время startup 0.406 s, максимальный Private Bytes 44 249 088 B и Working Set 59 715 584 B. Это небольшая выборка одного запуска, значения не являются Q1–Q4 KPI. В 10m capture import/export не запускался. Оба отчёта сохраняют `classification=exploratory` и все gate statuses `NOT_RUN`. SHA-256 harness в каждом отчёте совпадает с указанным выше. Трёх независимых запусков 100k для этой версии, alternating baseline/candidate, контролируемого OS cache и сравнительного native candidate пока нет.
+
 Harness принимает `smoke`, `small` (100k), `medium` (1m) и `large` (10m) fixtures, сценарии `mixed`, `dst`, `overlap`, `arbitrary` и `privacy`, фиксированный seed и 1–3 независимых запуска. Для протокола доступны warmup до 300 с, idle/activity до 1800 с на каждый запуск, до 300 warm queries, до 100 cache-bypass queries, burst 1/10/100 RPS до 60 с с concurrency 1/4/16, query concurrency 1/4, concurrent ingest 1/10 RPS и до 100 повторных запусков API readiness. `--import-export` выполняет один полный import/export case. `--request-timeout-seconds` ограничивает HTTP read timeout в диапазоне 10–300 с. Для `medium`/`large` следует выбирать более длинный timeout, а также увеличить `--max-disk-mib` и общий `--max-seconds`.
 
 Сырые результаты находятся в output directory. `report.json` фиксирует source/submodule SHA, fixture manifest hash, версии runtime-пакетов, конфигурацию окружения, resource summaries и статусы компонентных проверок. `artifacts.json` содержит SHA-256 и размер каждого созданного файла, включая CSV/JSON samples, request records, process identity records и server log. В каждом запуске `samples.csv` собирает Private Bytes, Working Set, CPU, process count и threads с частотой 1 Hz. `requests.json` содержит HTTP status, elapsed time, response bytes и list row count. После остановки server проверяются SQLite integrity, event count, page/cache/journal/WAL statistics и semantic hash исходных fixture buckets. Для import/export проверяется также отказ запроса с чужим Origin без мутации состояния.
