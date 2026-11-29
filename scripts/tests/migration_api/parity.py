@@ -5,6 +5,8 @@
 """
 
 import argparse
+import base64
+import binascii
 import csv
 import hashlib
 import io
@@ -17,6 +19,11 @@ HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / 'cases.json'
 BASELINE_SHA = {'python': '511c173c0c4ab64d20317e414941d77bcd2a0596',
                 'rust': '8a9ae4d3b206d58fbead1808a9fa613c764b05a8'}
+MAX_RESPONSE = 1024 * 1024
+SELECTED_HEADERS = {'content-disposition', 'access-control-allow-origin',
+                    'access-control-allow-methods', 'access-control-allow-headers',
+                    'access-control-allow-credentials', 'access-control-expose-headers',
+                    'location', 'allow', 'vary'}
 
 
 def load_cases():
@@ -67,6 +74,9 @@ def replay(transport, engine, trace_kind='synthetic'):
         request = resolve(case['request'], variables)
         request['path'] = request['path'].format(**variables)
         response = transport(request)
+        if trace_kind == 'runtime' and case['id'] == 'empty-buckets':
+            if response['status'] != 200 or response['body'] != {}:
+                raise ValueError('Runtime profile не пуст: остановка до первой мутации')
         # При сбое prerequisite не генерируем ложный полный trace.
         for name, path in case.get('bind', {}).items():
             if not 200 <= response['status'] < 300:
@@ -83,13 +93,74 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
 
+def reject_nonfinite_json(value):
+    raise ValueError(f'Недопустимая JSON-константа: {value}')
+
+
+def response_from_wire(record):
+    """Восстанавливает сравниваемый ответ из сохранённых HTTP entity bytes."""
+    if set(record) != {'request', 'status', 'reason', 'http_version', 'headers', 'body_base64'}:
+        raise ValueError('Неверная форма wire record')
+    if type(record['status']) is not int or not 100 <= record['status'] <= 599:
+        raise ValueError('Неверный HTTP status')
+    if not isinstance(record['reason'], str) or record['http_version'] not in (10, 11):
+        raise ValueError('Неверная HTTP status line')
+    headers = record['headers']
+    if not isinstance(headers, list) or any(not isinstance(h, list) or len(h) != 2 or
+                                           any(not isinstance(v, str) for v in h) for h in headers):
+        raise ValueError('Неверная форма HTTP headers')
+    try:
+        if len(record['body_base64']) > 4 * ((MAX_RESPONSE + 2) // 3):
+            raise ValueError('Превышен лимит wire body')
+        raw = base64.b64decode(record['body_base64'], validate=True)
+    except (TypeError, binascii.Error) as exc:
+        raise ValueError('Неверный base64 wire body') from exc
+    if len(raw) > MAX_RESPONSE:
+        raise ValueError('Превышен лимит wire body')
+    content_type = ', '.join(v for k, v in headers if k.lower() == 'content-type')
+    try:
+        body = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        body = {'$non_utf8_base64': record['body_base64']}
+    if isinstance(body, str) and body and content_type.split(';')[0].strip().lower() == 'application/json':
+        try:
+            body = json.loads(body, parse_constant=reject_nonfinite_json)
+            # Например, 1e999 формально число, но Python декодирует его как inf.
+            canonical(body)
+        except ValueError:
+            body = raw.decode('utf-8')  # Сохраняем ошибочный JSON как полученный текст.
+    return {'status': record['status'], 'content_type': content_type,
+            'headers': {k.lower(): v for k, v in headers if k.lower() in SELECTED_HEADERS}, 'body': body}
+
+
+def validate_wire(trace):
+    cases, _ = load_cases()
+    records = trace.get('wire_responses')
+    if not isinstance(records, dict) or set(records) != {case['id'] for case in cases}:
+        raise ValueError('Неполный набор wire records')
+    iterator = iter(cases)
+
+    def transport(request):
+        case = next(iterator)
+        record = records[case['id']]
+        if canonical(record.get('request')) != canonical(request):
+            raise ValueError(f'{case["id"]}: wire request mismatch')
+        return response_from_wire(record)
+
+    rebuilt = replay(transport, trace['engine'], 'runtime')
+    if canonical(rebuilt['responses']) != canonical(trace['responses']):
+        raise ValueError('Wire records не соответствуют projected trace')
+
+
 def validate_provenance(trace, engine, manifest):
     from inventory import inventory
 
     provenance = trace.get('provenance', {})
     if not isinstance(manifest, dict) or manifest.get('engine') != engine or manifest.get('source_label') != BASELINE_SHA[engine]:
         raise ValueError(f'{engine}: отсутствует manifest точного baseline build')
-    if provenance.get('source_label') != BASELINE_SHA[engine] or provenance.get('source_tree_sha256') != inventory()['source_sha256']:
+    if (provenance.get('source_label') != BASELINE_SHA[engine]
+            or provenance.get('source_tree_sha256') != inventory()['source_sha256']
+            or manifest.get('source_tree_sha256') != provenance.get('source_tree_sha256')):
         raise ValueError(f'{engine}: source provenance mismatch')
     if provenance.get('build_manifest_sha256') != hashlib.sha256(canonical(manifest).encode()).hexdigest():
         raise ValueError(f'{engine}: build manifest hash mismatch')
@@ -99,6 +170,25 @@ def validate_provenance(trace, engine, manifest):
             raise ValueError(f'{engine}: invalid {field}')
     if not isinstance(provenance.get('reported_version'), str) or not provenance['reported_version']:
         raise ValueError(f'{engine}: reported version missing')
+    if engine == 'rust' and provenance['artifact_sha256'] != provenance['executable_sha256']:
+        raise ValueError('rust: artifact и executable должны совпадать')
+    isolation = provenance.get('isolation', {})
+    required = ('non_root', 'capabilities_dropped', 'no_new_privs', 'private_cgroup_v2',
+                'readonly_rootfs', 'tmpfs', 'mount_allowlist')
+    if (not isinstance(isolation, dict) or any(isolation.get(k) is not True for k in required)
+            or isolation.get('interfaces') != ['lo'] or isolation.get('hostname') != 'aw-migration'
+            or provenance.get('profile') != 'testing' or provenance.get('owned_loopback_listener') is not True):
+        raise ValueError(f'{engine}: isolation evidence missing')
+    limits = ('memory_bytes', 'swap_bytes', 'pids', 'cpu_quota', 'cpu_period')
+    if (any(type(isolation.get(k)) is not int for k in limits)
+            or not 0 < isolation['memory_bytes'] <= 1024 ** 3 or isolation['swap_bytes'] != 0
+            or not 0 < isolation['pids'] <= 64 or not 0 < isolation['cpu_quota'] <= isolation['cpu_period']):
+        raise ValueError(f'{engine}: isolation resource limits invalid')
+    validate_wire(trace)
+    info = response_from_wire(trace['wire_responses']['info'])['body']
+    if (not isinstance(info, dict) or info.get('testing') is not True or info.get('profile') != 'testing'
+            or info.get('hostname') != isolation['hostname'] or info.get('version') != provenance['reported_version']):
+        raise ValueError(f'{engine}: runtime info mismatch')
 
 
 def check_body(response, check):

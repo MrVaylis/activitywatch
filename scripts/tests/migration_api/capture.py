@@ -5,11 +5,13 @@
 """
 
 import argparse
+import base64
 import hashlib
 import http.client
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -18,7 +20,8 @@ import time
 from pathlib import Path
 
 from inventory import inventory
-from parity import BASELINE_SHA, canonical, replay
+from isolation import artifact_hash as measure_artifact, file_hash, inspect_isolation
+from parity import BASELINE_SHA, canonical, replay, response_from_wire
 
 MAX_RESPONSE = 1024 * 1024
 
@@ -52,7 +55,7 @@ def reserve_port():
     raise RuntimeError('Не удалось выбрать тестовый порт')
 
 
-def transport_for(process, port):
+def transport_for(process, port, records=None):
     def transport(request):
         if process.poll() is not None or not owned_listener(process.pid, port):
             raise RuntimeError('Тестовый процесс не владеет портом')
@@ -60,7 +63,7 @@ def transport_for(process, port):
         if not path.startswith('/api/0/') or path.startswith('//'):
             raise ValueError('Недопустимый путь fixture')
         headers = dict(request.get('headers', {}))
-        payload = request.get('raw')
+        payload = request['raw'].encode('utf-8') if 'raw' in request else None
         if 'body' in request:
             payload = json.dumps(request['body'], ensure_ascii=False).encode('utf-8')
             headers.setdefault('Content-Type', 'application/json')
@@ -71,22 +74,59 @@ def transport_for(process, port):
             raw = response.read(MAX_RESPONSE + 1)
             if len(raw) > MAX_RESPONSE:
                 raise ValueError('Превышен лимит синтетического ответа')
-            content_type = response.getheader('Content-Type', '')
-            body = raw.decode('utf-8')
-            if body and content_type.split(';')[0].strip().lower() == 'application/json':
-                body = json.loads(body)
-            selected = {'content-disposition', 'access-control-allow-origin', 'access-control-allow-methods', 'access-control-allow-headers'}
-            return {'status': response.status, 'content_type': content_type,
-                    'headers': {k.lower(): v for k, v in response.getheaders() if k.lower() in selected},
-                    'body': body}
+            wire = {'request': request, 'status': response.status, 'reason': response.reason,
+                    'http_version': response.version, 'headers': [list(h) for h in response.getheaders()],
+                    'body_base64': base64.b64encode(raw).decode('ascii')}
+            if records is not None:
+                records.append(wire)
+            return response_from_wire(wire)
         finally:
             conn.close()
     return transport
 
 
+def limit_child():
+    import resource
+
+    for name, limit in ((resource.RLIMIT_CPU, 60), (resource.RLIMIT_FSIZE, 64 * 1024 * 1024),
+                        (resource.RLIMIT_CORE, 0)):
+        resource.setrlimit(name, (limit, limit))
+
+
+def stop_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait(timeout=5)
+
+
+def deadline_exceeded(*_):
+    raise TimeoutError('Общий deadline capture превышен')
+
+
 def capture(engine, executable, source_label, manifest):
     if sys.platform != 'linux':
         raise RuntimeError('Capture разрешён только в одноразовой Linux-среде')
+    isolation = inspect_isolation()
+    previous = signal.signal(signal.SIGALRM, deadline_exceeded)
+    signal.alarm(120)
+    try:
+        return capture_bounded(engine, executable, source_label, manifest, isolation)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def capture_bounded(engine, executable, source_label, manifest, isolation):
     # Не разрешаем symlink интерпретатора venv: иначе Python потеряет pyvenv.cfg.
     executable = executable.absolute()
     if not executable.is_file():
@@ -96,14 +136,19 @@ def capture(engine, executable, source_label, manifest):
     artifact_hash = manifest.get('artifact_sha256', '')
     if not isinstance(artifact_hash, str) or not re.fullmatch('[0-9a-f]{64}', artifact_hash):
         raise ValueError('Manifest должен содержать SHA-256 артефакта сборки')
-    with executable.open('rb') as stream:
-        executable_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+    executable_hash = file_hash(executable)
     if manifest.get('executable_sha256') != executable_hash:
         raise ValueError('Исполняемый файл не соответствует manifest')
-    with tempfile.TemporaryDirectory(prefix='aw-migration-capture-') as tmp:
+    if artifact_hash != measure_artifact(engine, executable):
+        raise ValueError('Содержимое установленного артефакта не соответствует manifest')
+    sources = inventory()['source_sha256']
+    if manifest.get('source_tree_sha256') != sources:
+        raise ValueError('Manifest не соответствует проверяемым исходникам')
+    with tempfile.TemporaryDirectory(prefix='aw-migration-capture-', dir='/tmp') as tmp:
         root = Path(tmp)
         env = {'PATH': os.defpath, 'HOME': str(root), 'TMPDIR': str(root),
-               'PYTHONDONTWRITEBYTECODE': '1', 'LANG': 'C.UTF-8', 'TZ': 'UTC'}
+               'PYTHONDONTWRITEBYTECODE': '1', 'LANG': 'C.UTF-8', 'TZ': 'UTC',
+               'AW_ALLOW_EMPTY_DATA': '1', 'AW_PROFILE': 'testing', 'RAYON_NUM_THREADS': '1'}
         for name in ('DATA', 'CONFIG', 'CACHE', 'STATE', 'RUNTIME'):
             directory = root / name.lower()
             directory.mkdir(mode=0o700)
@@ -113,10 +158,12 @@ def capture(engine, executable, source_label, manifest):
         if engine == 'python':
             command += ['-I', '-B', '-m', 'aw_server', '--storage', 'peewee']
         else:
-            command += ['--dbpath', str(root / 'synthetic.db'), '--no-legacy-import']
-        command += ['--testing', '--host', '127.0.0.1', '--port', str(port)]
+            command += ['--dbpath', str(root / 'synthetic.db'), '--no-legacy-import', '--device-id', 'synthetic-device']
+        command += ['--profile', 'testing', '--host', '127.0.0.1', '--port', str(port)]
         with (root / 'server.log').open('wb') as log:
-            process = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            process = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                       preexec_fn=limit_child)
             try:
                 deadline = time.monotonic() + 20
                 while not owned_listener(process.pid, port):
@@ -125,23 +172,27 @@ def capture(engine, executable, source_label, manifest):
                     time.sleep(0.1)
                 transport = transport_for(process, port)
                 info = transport({'method': 'GET', 'path': '/api/0/info'})
-                if info['status'] != 200 or info['body'].get('testing') is not True:
+                if (info['status'] != 200 or not isinstance(info['body'], dict)
+                        or info['body'].get('testing') is not True
+                        or info['body'].get('profile') != 'testing'
+                        or info['body'].get('hostname') != isolation['hostname']
+                        or not isinstance(info['body'].get('version'), str) or not info['body']['version']):
                     raise RuntimeError('Не подтверждён testing mode')
-                trace = replay(transport, engine, 'runtime')
+                records = []
+                trace = replay(transport_for(process, port, records), engine, 'runtime')
+                trace['wire_responses'] = dict(zip(trace['responses'], records, strict=True))
                 trace['provenance'] = {'source_label': source_label, 'executable_sha256': executable_hash,
                                        'artifact_sha256': artifact_hash,
                                        'build_manifest_sha256': hashlib.sha256(canonical(manifest).encode()).hexdigest(),
-                                       'source_tree_sha256': inventory()['source_sha256'],
-                                       'reported_version': info['body'].get('version')}
+                                       'source_tree_sha256': sources,
+                                       'reported_version': info['body'].get('version'),
+                                       'isolation': isolation, 'profile': 'testing',
+                                       'owned_loopback_listener': True}
                 return trace
             finally:
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=5)
+                # Отключаем alarm до bounded cleanup, включая потомков процесса.
+                signal.alarm(0)
+                stop_group(process)
 
 
 def main():
