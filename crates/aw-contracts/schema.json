@@ -1,0 +1,608 @@
+{
+  "catalog_version": 1,
+  "models": {
+    "Bucket": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "BucketMetadata": {
+          "properties": {
+            "end": {
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "start": {
+              "default": null,
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "Event": {
+          "properties": {
+            "data": {
+              "additionalProperties": true,
+              "description": "Can contain any arbitrary JSON data that represents the value of the event. All events in a bucket should follow the format of it's respective bucket-type.",
+              "type": "object"
+            },
+            "duration": {
+              "default": 0.0,
+              "description": "Duration of the event as a floating point number in seconds. Appended to the timestamp it can represent the end of the event Maximum precision is nanoseconds.",
+              "format": "double",
+              "type": "number"
+            },
+            "id": {
+              "description": "An unique id for this event. Will be assigned once the event has reached the servers datastore.\n\n**WARNING:** If you set the ID and insert the event to the server it will replace the previous event with that ID. Only do this if you are completely sure what you are doing.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timestamp": {
+              "description": "An rfc3339 timestamp which represents the start of the event",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "data",
+            "timestamp"
+          ],
+          "type": "object"
+        },
+        "Try<aw_models::event::Event>": {
+          "$ref": "#/definitions/Event"
+        }
+      },
+      "properties": {
+        "client": {
+          "type": "string"
+        },
+        "created": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/definitions/Try<aw_models::event::Event>"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "id": {
+          "default": "",
+          "type": "string"
+        },
+        "last_updated": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BucketMetadata"
+            }
+          ],
+          "default": {
+            "end": null,
+            "start": null
+          },
+          "readOnly": true
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "client",
+        "hostname",
+        "type"
+      ],
+      "title": "Bucket",
+      "type": "object"
+    },
+    "BucketMetadata": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "end": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "default": null,
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "BucketMetadata",
+      "type": "object"
+    },
+    "BucketsExport": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "Bucket": {
+          "properties": {
+            "client": {
+              "type": "string"
+            },
+            "created": {
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "additionalProperties": true,
+              "default": {},
+              "type": "object"
+            },
+            "events": {
+              "items": {
+                "$ref": "#/definitions/Try<aw_models::event::Event>"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "hostname": {
+              "type": "string"
+            },
+            "id": {
+              "default": "",
+              "type": "string"
+            },
+            "last_updated": {
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "metadata": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/BucketMetadata"
+                }
+              ],
+              "default": {
+                "end": null,
+                "start": null
+              },
+              "readOnly": true
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "client",
+            "hostname",
+            "type"
+          ],
+          "type": "object"
+        },
+        "BucketMetadata": {
+          "properties": {
+            "end": {
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "start": {
+              "default": null,
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "Event": {
+          "properties": {
+            "data": {
+              "additionalProperties": true,
+              "description": "Can contain any arbitrary JSON data that represents the value of the event. All events in a bucket should follow the format of it's respective bucket-type.",
+              "type": "object"
+            },
+            "duration": {
+              "default": 0.0,
+              "description": "Duration of the event as a floating point number in seconds. Appended to the timestamp it can represent the end of the event Maximum precision is nanoseconds.",
+              "format": "double",
+              "type": "number"
+            },
+            "id": {
+              "description": "An unique id for this event. Will be assigned once the event has reached the servers datastore.\n\n**WARNING:** If you set the ID and insert the event to the server it will replace the previous event with that ID. Only do this if you are completely sure what you are doing.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timestamp": {
+              "description": "An rfc3339 timestamp which represents the start of the event",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "data",
+            "timestamp"
+          ],
+          "type": "object"
+        },
+        "Try<aw_models::event::Event>": {
+          "$ref": "#/definitions/Event"
+        }
+      },
+      "properties": {
+        "buckets": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Bucket"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "buckets"
+      ],
+      "title": "BucketsExport",
+      "type": "object"
+    },
+    "Event": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "data": {
+          "additionalProperties": true,
+          "description": "Can contain any arbitrary JSON data that represents the value of the event. All events in a bucket should follow the format of it's respective bucket-type.",
+          "type": "object"
+        },
+        "duration": {
+          "default": 0.0,
+          "description": "Duration of the event as a floating point number in seconds. Appended to the timestamp it can represent the end of the event Maximum precision is nanoseconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "id": {
+          "description": "An unique id for this event. Will be assigned once the event has reached the servers datastore.\n\n**WARNING:** If you set the ID and insert the event to the server it will replace the previous event with that ID. Only do this if you are completely sure what you are doing.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timestamp": {
+          "description": "An rfc3339 timestamp which represents the start of the event",
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "timestamp"
+      ],
+      "title": "Event",
+      "type": "object"
+    },
+    "Info": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "profile": {
+          "default": "default",
+          "description": "Name of the running instance profile (\"default\" unless `--profile` was given). Lets clients tell concurrent instances apart. Defaults on deserialization so a new client can still talk to an older server.",
+          "type": "string"
+        },
+        "testing": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "hostname",
+        "testing",
+        "version"
+      ],
+      "title": "Info",
+      "type": "object"
+    },
+    "Query": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "query": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timeperiods": {
+          "description": "Интервалы RFC 3339 start/end, разделённые косой чертой.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "query",
+        "timeperiods"
+      ],
+      "title": "QueryWire",
+      "type": "object"
+    },
+    "Settings": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "Class": {
+          "properties": {
+            "data": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ClassData"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "name": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rule": {
+              "$ref": "#/definitions/ClassRule"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "rule"
+          ],
+          "type": "object"
+        },
+        "ClassData": {
+          "properties": {
+            "color": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "score": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "ClassRule": {
+          "properties": {
+            "ignore_case": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "regex": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        "NewReleaseCheckData": {
+          "properties": {
+            "how_often_to_check": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "is_enabled": {
+              "type": "boolean"
+            },
+            "next_check_time": {
+              "type": "string"
+            },
+            "times_checked": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "how_often_to_check",
+            "is_enabled",
+            "next_check_time",
+            "times_checked"
+          ],
+          "type": "object"
+        },
+        "UserSatisfactionPollData": {
+          "properties": {
+            "is_enabled": {
+              "type": "boolean"
+            },
+            "next_poll_time": {
+              "type": "string"
+            },
+            "times_poll_is_shown": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "is_enabled",
+            "next_poll_time",
+            "times_poll_is_shown"
+          ],
+          "type": "object"
+        },
+        "View": {
+          "properties": {
+            "elements": {
+              "items": {
+                "$ref": "#/definitions/ViewElement"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "elements",
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "ViewElement": {
+          "properties": {
+            "size": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "size",
+            "type"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "always_active_pattern": {
+          "type": "string"
+        },
+        "classes": {
+          "items": {
+            "$ref": "#/definitions/Class"
+          },
+          "type": "array"
+        },
+        "devmode": {
+          "type": "boolean"
+        },
+        "duration_default": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "initial_timestamp": {
+          "type": "string"
+        },
+        "landing_page": {
+          "type": "string"
+        },
+        "new_release_check_data": {
+          "$ref": "#/definitions/NewReleaseCheckData"
+        },
+        "request_timeout": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "start_of_day": {
+          "type": "string"
+        },
+        "start_of_week": {
+          "type": "string"
+        },
+        "theme": {
+          "type": "string"
+        },
+        "use_color_fallback": {
+          "type": "boolean"
+        },
+        "user_satisfaction_poll_data": {
+          "$ref": "#/definitions/UserSatisfactionPollData"
+        },
+        "views": {
+          "items": {
+            "$ref": "#/definitions/View"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "always_active_pattern",
+        "classes",
+        "devmode",
+        "duration_default",
+        "initial_timestamp",
+        "landing_page",
+        "new_release_check_data",
+        "request_timeout",
+        "start_of_day",
+        "start_of_week",
+        "theme",
+        "use_color_fallback",
+        "user_satisfaction_poll_data",
+        "views"
+      ],
+      "title": "Settings",
+      "type": "object"
+    }
+  }
+}
