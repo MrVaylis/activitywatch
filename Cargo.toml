@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/aw-contracts"]
+members = ["apps/aw-engine", "crates/aw-config", "crates/aw-contracts"]
 # Эталонные workspaces и самостоятельные модули в разработке сохраняют
 # собственный граф до проверенной интеграции в корневой workspace.
 exclude = [
@@ -16,8 +16,6 @@ exclude = [
     "aw-notify",
     "aw-notify/crates/aw-notify-client",
     "aw-tauri/src-tauri",
-    "crates/aw-config",
-    "apps/aw-engine",
 ]
 resolver = "2"
 
@@ -30,3 +28,8 @@ rust-version = "1.99"
 aw-models = { path = "aw-server-rust/aw-models" }
 schemars = { version = "0.8", features = ["chrono"] }
 serde_json = "1"
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.9"
+thiserror = "2.0"
+tempfile = "3.20"
+same-file = "1.0"
