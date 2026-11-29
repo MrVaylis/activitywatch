@@ -1,6 +1,11 @@
 build
 dist
 docs
+!/docs/
+/docs/*
+!/docs/migration/
+/docs/migration/*
+!/docs/migration/*.md
 other
 old
 

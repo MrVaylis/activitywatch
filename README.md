@@ -209,6 +209,8 @@ For a complete list of the things ActivityWatch can track, [see the page on *wat
 
 ## Architecture
 
+Документация форка: [roadmap миграции на Rust/Axum и SvelteKit](docs/migration/README.md).
+
 ```mermaid
 graph TD;
   aw-qt[<a href='https://github.com/ActivityWatch/aw-qt'>aw-qt</a><br/>or<br/><a href='https://github.com/ActivityWatch/aw-tauri'>aw-tauri</a>];
