@@ -8,7 +8,7 @@
 | M0.2 | API | PARTIAL | [API.md](API.md), `d5548d3`: 24 уникальные пары method/path, 53 HTTP characterization cases; runtime golden/target parity NOT_RUN |
 | M0.3 | UI | SOURCE_INVENTORY_COMPLETE | [UI.md](UI.md), `4f38e73`: 209 requirement/case IDs, 26 route records, 78 Vue и 445 строк маркеров; E2E и семантическая полнота остаются открытыми |
 | M0.4 | fixtures | VERIFIED_GENERATION | [FIXTURES.md](FIXTURES.md), `7afb746`: 100k/1m/10m, обе SQLite схемы, row counts/quick_check, исправленный Peewee range, SHA и sizes; импорт через runtime и peak RAM/disk NOT_RUN |
-| M0.5 | root | PARTIAL | [BENCHMARKS.md](BENCHMARKS.md): текущий harness SHA `f3fc77e9…`, exploratory smoke с import/export PASS и одиночный 10m synthetic run PASS; реальные Q1–Q4, повторения и comparative baseline NOT_RUN |
+| M0.5 | root | PARTIAL | [BENCHMARKS.md](BENCHMARKS.md): текущий harness SHA `f3fc77e9…`, exploratory smoke, три 100k запуска с import/export и одиночный 10m synthetic run PASS; полная Q1–Q4 матрица и comparative baseline NOT_RUN |
 | M0.6 | API/root | PARTIAL | 57 legacy packaging tests, 1 legacy query harness test, 19 API offline, 9 benchmark и 16 migration-source tests PASS; полный legacy suite, CI/release и runtime NOT_RUN |
 | M0.7 | profile/root | PARTIAL | [PROFILE.md](PROFILE.md), `0b0d77c`: 18 state classes, source ACK/SQLCipher/discovery и предложенный denominator; ADR и фактическая приёмка открыты |
 
