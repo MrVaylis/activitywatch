@@ -30,6 +30,7 @@ def test_stable_tree_cpu_is_delta_over_wall_time():
     row = sampler.sample_row(new, old, 4)
     assert row["private_bytes"] == 120
     assert row["process_count"] == 1
+    assert json.loads(row["process_identities"]) == [[10, 1.0]]
     assert row["cpu_seconds_delta"] == 1.0
     assert row["cpu_pct_core"] == 50.0
     assert row["cpu_pct_machine"] == 12.5
@@ -70,6 +71,14 @@ def test_root_that_exits_during_enumeration_invalidates_sample():
         tree.collect(0.0)
 
 
+def test_discovered_child_that_exits_invalidates_sample():
+    child = SimpleNamespace(pid=43, create_time=lambda: 2.0, is_running=lambda: False)
+    root = SimpleNamespace(pid=42, create_time=lambda: 1.0, is_running=lambda: True, children=lambda recursive: [child])
+    tree = sampler.ProcessTree(SimpleNamespace(Process=lambda pid: root), [42])
+    with pytest.raises(RuntimeError, match="exited during enumeration"):
+        tree.collect(0.0)
+
+
 @pytest.mark.skipif(platform.system() != "Windows", reason="requires Windows process counters")
 def test_windows_sampler_smoke(tmp_path):
     psutil = pytest.importorskip("psutil")
@@ -92,9 +101,12 @@ def test_windows_sampler_smoke(tmp_path):
         with (output / "samples.csv").open(encoding="utf-8", newline="") as stream:
             rows = list(csv.DictReader(stream))
         assert metadata["status"] == "COMPLETE" and metadata["samples_written"] == 4
+        assert metadata["schema_version"] == 2
+        assert metadata["root_identities"] == [[child.pid, root.create_time()]]
         assert len(rows) == 4
         expected_processes = 1 + len(root.children(recursive=True))
         assert all(int(row["process_count"]) == expected_processes for row in rows)
+        assert all(len(json.loads(row["process_identities"])) == expected_processes for row in rows)
         assert all(int(row["private_bytes"]) > 0 for row in rows)
         assert all(row["process_set_stable"] == "True" for row in rows[1:])
         assert all(float(row["cpu_pct_machine"]) >= 0 for row in rows[1:])

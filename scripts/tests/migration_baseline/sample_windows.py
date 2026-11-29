@@ -28,6 +28,7 @@ def sample_row(current: Snapshot, previous: Snapshot | None, logical_cpus: int) 
     row = {
         "elapsed_seconds": current.elapsed,
         "process_count": len(current.cpu_seconds),
+        "process_identities": json.dumps(sorted(current.cpu_seconds), separators=(",", ":")),
         "private_bytes": current.private_bytes,
         "working_set_bytes": current.working_set_bytes,
         "process_set_stable": None,
@@ -71,10 +72,11 @@ class ProcessTree:
         parents = [*self.roots, *alive.values()]
         for parent in parents:
             if not parent.is_running():
-                continue
+                raise RuntimeError("a required root disappeared during enumeration" if parent in self.roots else "a measured process exited during enumeration")
             for proc in [parent, *parent.children(recursive=True)]:
-                if proc.is_running():
-                    alive[(proc.pid, proc.create_time())] = proc
+                if not proc.is_running():
+                    raise RuntimeError("a measured process exited during enumeration")
+                alive[(proc.pid, proc.create_time())] = proc
         if not self.root_identities.issubset(alive):
             raise RuntimeError("a required root disappeared during enumeration")
         if any(proc.pid == os.getpid() for proc in alive.values()):
@@ -146,7 +148,7 @@ def main() -> int:
         raise SystemExit("Logical CPU count unavailable")
     args.output.mkdir(parents=True, exist_ok=False)
     metadata = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "INCOMPLETE",
         "source_sha": args.source_sha,
         "fixture_sha256": args.fixture_sha256,
@@ -157,6 +159,7 @@ def main() -> int:
         "psutil": psutil.__version__,
         "logical_cpus": logical_cpus,
         "root_pids": args.pid,
+        "root_identities": sorted(tree.root_identities),
         "samples_requested": args.samples,
         "interval_seconds": args.interval,
         "warmup_seconds": args.warmup,
