@@ -18,9 +18,9 @@ frames не видны до checkpoint.
 |---|---|---|
 | GET | `/api/v1/health` | liveness без сведений о профиле или данных |
 | GET | `/api/v1/info` | версия aw-engine и синтетический `aw_models::Info` |
-| GET | `/api/v1/buckets` | список синтетических buckets |
+| GET | `/api/v1/buckets` | список buckets выбранного datastore |
 | GET | `/api/v1/buckets/{bucket_id}` | metadata одного bucket |
-| GET | `/api/v1/buckets/{bucket_id}/events` | до 100 синтетических events |
+| GET | `/api/v1/buckets/{bucket_id}/events` | до 100 events одного bucket |
 | GET | `/api/v1/buckets/{bucket_id}/events/count` | число events |
 | GET | `/api/v1/buckets/{bucket_id}/events/{event_id}` | один event |
 | POST | `/api/v1/query` | read-only Query DSL поверх синтетического datastore |
@@ -45,6 +45,6 @@ runtime golden для legacy endpoints ещё не получены.
 - с `AW_ENGINE_DB_PATH` открывается только существующая совместимая БД в
   read-only режиме, без миграций и создания файлов.
 
-Для проверки только этого приложения используйте
-`cargo test --manifest-path apps/aw-engine/Cargo.toml`. Команда не запускает
-сборщики ActivityWatch и не открывает пользовательский профиль.
+Приложение входит в корневой Cargo workspace. Для локальной проверки
+используйте `cargo test -p aw-engine`. Команда не запускает сборщики
+ActivityWatch и не открывает пользовательский профиль.
