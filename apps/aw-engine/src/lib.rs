@@ -1,0 +1,1169 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use aw_datastore::{Datastore, DatastoreError};
+use aw_models::{Bucket, BucketMetadata, Event, Info, Query};
+use aw_query::datatype::DataType;
+use aw_query::QueryError;
+use axum::body::Body;
+use axum::extract::rejection::{JsonRejection, PathRejection};
+use axum::extract::{Path, Request, State};
+use axum::http::header::{CONTENT_TYPE, HOST, ORIGIN};
+use axum::http::uri::{Authority, Uri};
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde::Serialize;
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
+
+const API_VERSION: &str = "v1";
+const DATA_MODE: &str = "synthetic";
+const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_EVENTS_PER_RESPONSE: u64 = 100;
+const MAX_QUERY_PERIODS: usize = 8;
+const MAX_QUERY_BYTES: usize = 4 * 1024;
+const QUERY_BUDGET: Duration = Duration::from_millis(250);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_CONCURRENT_REQUESTS: usize = 16;
+const MAX_DATASTORE_TASKS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataMode {
+    Synthetic,
+    ReadOnly,
+}
+
+impl DataMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Synthetic => DATA_MODE,
+            Self::ReadOnly => "read_only",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    datastore: Arc<Datastore>,
+    mode: DataMode,
+    request_slots: Arc<Semaphore>,
+    datastore_slots: Arc<Semaphore>,
+}
+
+impl AppState {
+    pub fn new(datastore: Datastore) -> Self {
+        Self::with_mode(datastore, DataMode::Synthetic)
+    }
+
+    pub fn read_only(datastore: Datastore) -> Self {
+        Self::with_mode(datastore, DataMode::ReadOnly)
+    }
+
+    fn with_mode(datastore: Datastore, mode: DataMode) -> Self {
+        Self {
+            datastore: Arc::new(datastore),
+            mode,
+            request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
+            datastore_slots: Arc::new(Semaphore::new(MAX_DATASTORE_TASKS)),
+        }
+    }
+
+    pub async fn close(&self) -> Result<(), tokio::task::JoinError> {
+        let datastore = Arc::clone(&self.datastore);
+        tokio::task::spawn_blocking(move || datastore.close()).await
+    }
+}
+
+/// Создаёт изолированное хранилище только с фиксированными синтетическими данными.
+/// `new_in_memory` не открывает profile path и не затрагивает существующую БД.
+pub fn seed_synthetic_datastore() -> io::Result<Datastore> {
+    let datastore = Datastore::new_in_memory(false);
+    let first_at = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+        .map_err(io::Error::other)?
+        .with_timezone(&Utc);
+
+    let bucket = Bucket {
+        bid: None,
+        id: "aw-engine.synthetic".to_owned(),
+        _type: "synthetic".to_owned(),
+        client: "aw-engine".to_owned(),
+        hostname: "synthetic".to_owned(),
+        created: Some(first_at),
+        data: serde_json::json!({ "mode": DATA_MODE, "source": "aw-engine" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        metadata: BucketMetadata::default(),
+        events: None,
+        last_updated: None,
+    };
+
+    if let Err(error) = datastore.create_bucket(&bucket) {
+        datastore.close();
+        return Err(io::Error::other(format!(
+            "synthetic bucket setup failed: {error:?}"
+        )));
+    }
+
+    let events = vec![
+        Event::new(
+            first_at,
+            ChronoDuration::seconds(30),
+            serde_json::json!({ "app": "synthetic-editor", "title": "Synthetic event one" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        ),
+        Event::new(
+            first_at + ChronoDuration::minutes(1),
+            ChronoDuration::seconds(60),
+            serde_json::json!({ "app": "synthetic-browser", "title": "Synthetic event two" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        ),
+    ];
+
+    if let Err(error) = datastore.insert_events("aw-engine.synthetic", &events) {
+        datastore.close();
+        return Err(io::Error::other(format!(
+            "synthetic event setup failed: {error:?}"
+        )));
+    }
+
+    Ok(datastore)
+}
+
+/// Открывает только уже существующую совместимую БД в immutable read-only режиме.
+/// Конструктор datastore проверяет версию схемы и не выполняет миграции.
+pub fn open_read_only_datastore(path: String) -> io::Result<Datastore> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "AW_ENGINE_DB_PATH must be an absolute path",
+        ));
+    }
+
+    Datastore::open_read_only(path.to_string_lossy().into_owned())
+        .map_err(|error| io::Error::other(format!("read-only datastore open failed: {error:?}")))
+}
+
+/// Router v1 не монтирует legacy API и не имеет SPA/static fallback.
+pub fn router(state: AppState, port: u16) -> Router {
+    Router::new()
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/info", get(info))
+        .route("/api/v1/buckets", get(list_buckets))
+        .route("/api/v1/buckets/{bucket_id}", get(get_bucket))
+        .route("/api/v1/buckets/{bucket_id}/events", get(get_events))
+        .route(
+            "/api/v1/buckets/{bucket_id}/events/count",
+            get(get_event_count),
+        )
+        .route(
+            "/api/v1/buckets/{bucket_id}/events/{event_id}",
+            get(get_event),
+        )
+        .route("/api/v1/query", post(query))
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state.request_slots),
+            request_limits,
+        ))
+        .layer(middleware::from_fn_with_state(
+            SecurityPolicy { port },
+            host_origin_guard,
+        ))
+        .with_state(state)
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    api_version: &'static str,
+    status: &'static str,
+}
+
+#[derive(Serialize)]
+struct InfoResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    server: Info,
+}
+
+#[derive(Serialize)]
+struct BucketsResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    buckets: BTreeMap<String, Bucket>,
+}
+
+#[derive(Serialize)]
+struct BucketResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    bucket: Bucket,
+}
+
+#[derive(Serialize)]
+struct EventsResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    events: Vec<Event>,
+}
+
+#[derive(Serialize)]
+struct EventCountResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    count: i64,
+}
+
+#[derive(Serialize)]
+struct EventResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    event: Event,
+}
+
+#[derive(Serialize)]
+struct QueryResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    results: Vec<DataType>,
+}
+
+#[derive(Serialize)]
+struct ErrorResponse {
+    api_version: &'static str,
+    error: ErrorDetail,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail {
+    code: &'static str,
+    message: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+}
+
+impl ApiError {
+    const fn new(status: StatusCode, code: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            message,
+        }
+    }
+
+    const fn bad_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "The request is invalid",
+        )
+    }
+
+    const fn invalid_host() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_host",
+            "The Host header is not allowed",
+        )
+    }
+
+    const fn invalid_origin() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "invalid_origin",
+            "The Origin is not allowed",
+        )
+    }
+
+    const fn not_found() -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The requested resource was not found",
+        )
+    }
+
+    const fn method_not_allowed() -> Self {
+        Self::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "The HTTP method is not supported for this route",
+        )
+    }
+
+    const fn payload_too_large() -> Self {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "The request body exceeds the configured limit",
+        )
+    }
+
+    const fn unsupported_media_type() -> Self {
+        Self::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "The request must use application/json",
+        )
+    }
+
+    const fn invalid_query() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_query",
+            "The query could not be evaluated",
+        )
+    }
+
+    const fn overloaded() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_busy",
+            "The server is at its request capacity",
+        )
+    }
+
+    const fn datastore_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "datastore_unavailable",
+            "The synthetic datastore is temporarily unavailable",
+        )
+    }
+
+    const fn query_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "query_unavailable",
+            "The query exceeded its execution budget or the datastore is unavailable",
+        )
+    }
+
+    const fn request_timeout() -> Self {
+        Self::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "request_timeout",
+            "The request exceeded its execution deadline",
+        )
+    }
+
+    const fn internal_error() -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "The server could not complete the request",
+        )
+    }
+
+    const fn response_too_large() -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_too_large",
+            "The query result exceeds the configured response limit",
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = ErrorResponse {
+            api_version: API_VERSION,
+            error: ErrorDetail {
+                code: self.code,
+                message: self.message,
+            },
+        };
+        (self.status, Json(body)).into_response()
+    }
+}
+
+fn map_datastore_error(error: DatastoreError) -> ApiError {
+    match error {
+        DatastoreError::NoSuchBucket(_) | DatastoreError::NoSuchEvent(_, _) => {
+            ApiError::not_found()
+        }
+        _ => ApiError::datastore_unavailable(),
+    }
+}
+
+fn map_query_error(error: QueryError) -> ApiError {
+    match error {
+        QueryError::BucketQueryError(_) | QueryError::TimeBudgetExceeded(_) => {
+            ApiError::query_unavailable()
+        }
+        _ => ApiError::invalid_query(),
+    }
+}
+
+fn map_json_rejection(rejection: JsonRejection) -> ApiError {
+    match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::payload_too_large(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => ApiError::unsupported_media_type(),
+        _ => ApiError::bad_request(),
+    }
+}
+
+async fn datastore_call<T, F>(state: &AppState, operation: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Datastore) -> Result<T, DatastoreError> + Send + 'static,
+{
+    let permit = state
+        .datastore_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::overloaded())?;
+    let datastore = Arc::clone(&state.datastore);
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        operation(&datastore)
+    })
+    .await
+    .map_err(|_| ApiError::datastore_unavailable())?;
+    result.map_err(map_datastore_error)
+}
+
+async fn health() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        api_version: API_VERSION,
+        status: "ok",
+    })
+}
+
+async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
+    let synthetic = state.mode == DataMode::Synthetic;
+    Json(InfoResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        server: Info {
+            hostname: if synthetic {
+                "aw-engine-synthetic".to_owned()
+            } else {
+                "aw-engine-read-only".to_owned()
+            },
+            version: format!("v{} (aw-engine)", env!("CARGO_PKG_VERSION")),
+            testing: synthetic,
+            profile: if synthetic { DATA_MODE } else { "unavailable" }.to_owned(),
+            device_id: if synthetic { DATA_MODE } else { "unavailable" }.to_owned(),
+        },
+    })
+}
+
+async fn list_buckets(State(state): State<AppState>) -> Result<Json<BucketsResponse>, ApiError> {
+    let buckets = datastore_call(&state, |datastore| datastore.get_buckets()).await?;
+    Ok(Json(BucketsResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        buckets: buckets.into_iter().collect(),
+    }))
+}
+
+async fn get_bucket(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<BucketResponse>, ApiError> {
+    let Path(bucket_id) = path.map_err(|_| ApiError::bad_request())?;
+    let bucket = datastore_call(&state, move |datastore| datastore.get_bucket(&bucket_id)).await?;
+    Ok(Json(BucketResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        bucket,
+    }))
+}
+
+async fn get_events(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<EventsResponse>, ApiError> {
+    let Path(bucket_id) = path.map_err(|_| ApiError::bad_request())?;
+    let events = datastore_call(&state, move |datastore| {
+        datastore.get_events(&bucket_id, None, None, Some(MAX_EVENTS_PER_RESPONSE))
+    })
+    .await?;
+    Ok(Json(EventsResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        events,
+    }))
+}
+
+async fn get_event_count(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<EventCountResponse>, ApiError> {
+    let Path(bucket_id) = path.map_err(|_| ApiError::bad_request())?;
+    let count = datastore_call(&state, move |datastore| {
+        datastore.get_event_count(&bucket_id, None, None)
+    })
+    .await?;
+    Ok(Json(EventCountResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        count,
+    }))
+}
+
+async fn get_event(
+    State(state): State<AppState>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Result<Json<EventResponse>, ApiError> {
+    let Path((bucket_id, event_id)) = path.map_err(|_| ApiError::bad_request())?;
+    let event_id = event_id
+        .parse::<i64>()
+        .map_err(|_| ApiError::bad_request())?;
+    let event = datastore_call(&state, move |datastore| {
+        datastore.get_event(&bucket_id, event_id)
+    })
+    .await?;
+    Ok(Json(EventResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        event,
+    }))
+}
+
+async fn query(
+    State(state): State<AppState>,
+    payload: Result<Json<Query>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Query { timeperiods, query } = payload.map_err(map_json_rejection)?.0;
+
+    if timeperiods.len() > MAX_QUERY_PERIODS {
+        return Err(ApiError::invalid_query());
+    }
+
+    let query_code = query.join("\n");
+    if query_code.len() > MAX_QUERY_BYTES
+        || timeperiods
+            .iter()
+            .any(|interval| interval.end() < interval.start())
+    {
+        return Err(ApiError::invalid_query());
+    }
+
+    if timeperiods.is_empty() {
+        return bounded_json_response(&QueryResponse {
+            api_version: API_VERSION,
+            mode: state.mode.as_str(),
+            results: Vec::new(),
+        });
+    }
+
+    let permit = state
+        .datastore_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::overloaded())?;
+    let datastore = Arc::clone(&state.datastore);
+    let deadline = Instant::now() + QUERY_BUDGET;
+    let results = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        timeperiods
+            .iter()
+            .map(|interval| {
+                aw_query::query_with_deadline(&query_code, interval, &datastore, Some(deadline))
+                    .map_err(map_query_error)
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|_| ApiError::query_unavailable())??;
+
+    bounded_json_response(&QueryResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        results,
+    })
+}
+
+fn bounded_json_response<T: Serialize>(payload: &T) -> Result<Response, ApiError> {
+    let bytes = serde_json::to_vec(payload).map_err(|_| ApiError::internal_error())?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err(ApiError::response_too_large());
+    }
+
+    let mut response = Response::new(Body::from(bytes));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    Ok(response)
+}
+
+async fn not_found() -> ApiError {
+    ApiError::not_found()
+}
+
+async fn method_not_allowed() -> ApiError {
+    ApiError::method_not_allowed()
+}
+
+#[derive(Clone, Copy)]
+struct SecurityPolicy {
+    port: u16,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LocalAuthority {
+    host: String,
+    port: u16,
+}
+
+fn allowed_local_authority(value: &str, expected_port: u16) -> Option<LocalAuthority> {
+    let authority = Authority::from_str(value).ok()?;
+    if authority.as_str().contains('@') {
+        return None;
+    }
+
+    let host = authority.host().to_ascii_lowercase();
+    if host != "127.0.0.1" && host != "localhost" {
+        return None;
+    }
+
+    let port = authority.port_u16()?;
+    (port == expected_port).then_some(LocalAuthority { host, port })
+}
+
+fn origin_matches_host(origin: &str, host: &LocalAuthority, expected_port: u16) -> bool {
+    let Ok(uri) = Uri::from_str(origin) else {
+        return false;
+    };
+    if uri.scheme_str() != Some("http")
+        || !(uri.path().is_empty() || uri.path() == "/")
+        || uri.query().is_some()
+    {
+        return false;
+    }
+
+    uri.authority()
+        .and_then(|authority| allowed_local_authority(authority.as_str(), expected_port))
+        .is_some_and(|origin_authority| &origin_authority == host)
+}
+
+async fn host_origin_guard(
+    State(policy): State<SecurityPolicy>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut hosts = request.headers().get_all(HOST).iter();
+    let Some(host_header) = hosts.next() else {
+        return ApiError::invalid_host().into_response();
+    };
+    if hosts.next().is_some() {
+        return ApiError::invalid_host().into_response();
+    }
+    let Ok(host_value) = host_header.to_str() else {
+        return ApiError::invalid_host().into_response();
+    };
+    let Some(host) = allowed_local_authority(host_value, policy.port) else {
+        return ApiError::invalid_host().into_response();
+    };
+
+    let mut origins = request.headers().get_all(ORIGIN).iter();
+    if let Some(origin_header) = origins.next() {
+        if origins.next().is_some() {
+            return ApiError::invalid_origin().into_response();
+        }
+        let Ok(origin) = origin_header.to_str() else {
+            return ApiError::invalid_origin().into_response();
+        };
+        if !origin_matches_host(origin, &host, policy.port) {
+            return ApiError::invalid_origin().into_response();
+        }
+    }
+
+    next.run(request).await
+}
+
+async fn request_limits(
+    State(slots): State<Arc<Semaphore>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Ok(_permit) = slots.try_acquire_owned() else {
+        return ApiError::overloaded().into_response();
+    };
+
+    match timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => ApiError::request_timeout().into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::http::{Method, Request as HttpRequest};
+    use serde_json::{json, Value};
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tower::ServiceExt;
+
+    const TEST_PORT: u16 = 5600;
+    const TEST_HOST: &str = "127.0.0.1:5600";
+
+    async fn test_state() -> AppState {
+        let datastore = tokio::task::spawn_blocking(seed_synthetic_datastore)
+            .await
+            .expect("datastore setup task")
+            .expect("synthetic datastore setup");
+        AppState::new(datastore)
+    }
+
+    async fn send(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        body: &str,
+        host: &str,
+        origin: Option<&str>,
+    ) -> Response {
+        let mut builder = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header(HOST, host)
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(origin) = origin {
+            builder = builder.header(ORIGIN, origin);
+        }
+        app.clone()
+            .oneshot(builder.body(Body::from(body.to_owned())).expect("request"))
+            .await
+            .expect("router response")
+    }
+
+    async fn response_json(response: Response) -> Value {
+        let bytes = to_bytes(response.into_body(), MAX_RESPONSE_BYTES)
+            .await
+            .expect("bounded response body");
+        serde_json::from_slice(&bytes).expect("JSON response")
+    }
+
+    fn temporary_database_path(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "aw-engine-{label}-{}-{nonce}.sqlite",
+            std::process::id()
+        ))
+    }
+
+    fn test_bucket(id: &str) -> Bucket {
+        let created = DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+            .expect("fixed timestamp")
+            .with_timezone(&Utc);
+        Bucket {
+            bid: None,
+            id: id.to_owned(),
+            _type: "synthetic".to_owned(),
+            client: "aw-engine-test".to_owned(),
+            hostname: "synthetic".to_owned(),
+            created: Some(created),
+            data: serde_json::Map::new(),
+            metadata: BucketMetadata::default(),
+            events: None,
+            last_updated: None,
+        }
+    }
+
+    fn remove_temporary_database(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+
+    #[tokio::test]
+    async fn router_exposes_only_the_versioned_api() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+
+        let root = send(&app, Method::GET, "/", "", TEST_HOST, None).await;
+        assert_eq!(root.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(root).await["error"]["code"], "not_found");
+
+        let legacy = send(&app, Method::GET, "/api/0/info", "", TEST_HOST, None).await;
+        assert_eq!(legacy.status(), StatusCode::NOT_FOUND);
+
+        let write = send(&app, Method::POST, "/api/v1/buckets", "{}", TEST_HOST, None).await;
+        assert_eq!(write.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            response_json(write).await["error"]["code"],
+            "method_not_allowed"
+        );
+
+        let buckets = send(&app, Method::GET, "/api/v1/buckets", "", TEST_HOST, None).await;
+        assert_eq!(
+            response_json(buckets).await["buckets"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        state.close().await.expect("close synthetic datastore");
+    }
+
+    #[tokio::test]
+    async fn health_and_info_follow_the_v1_contract() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+
+        let health = send(&app, Method::GET, "/api/v1/health", "", TEST_HOST, None).await;
+        assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(health).await,
+            json!({ "api_version": "v1", "status": "ok" })
+        );
+
+        let info = send(&app, Method::GET, "/api/v1/info", "", TEST_HOST, None).await;
+        assert_eq!(info.status(), StatusCode::OK);
+        let body = response_json(info).await;
+        assert_eq!(body["api_version"], "v1");
+        assert_eq!(body["mode"], DATA_MODE);
+        assert_eq!(body["server"]["hostname"], "aw-engine-synthetic");
+        assert_eq!(body["server"]["testing"], true);
+        assert_eq!(body["server"]["profile"], DATA_MODE);
+        assert_eq!(body["server"]["device_id"], DATA_MODE);
+        state.close().await.expect("close synthetic datastore");
+    }
+
+    #[tokio::test]
+    async fn read_routes_return_the_seeded_datastore_state() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+
+        let buckets = send(&app, Method::GET, "/api/v1/buckets", "", TEST_HOST, None).await;
+        let buckets = response_json(buckets).await;
+        assert_eq!(buckets["mode"], DATA_MODE);
+        assert_eq!(
+            buckets["buckets"]["aw-engine.synthetic"]["type"],
+            "synthetic"
+        );
+
+        let bucket = send(
+            &app,
+            Method::GET,
+            "/api/v1/buckets/aw-engine.synthetic",
+            "",
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(
+            response_json(bucket).await["bucket"]["id"],
+            "aw-engine.synthetic"
+        );
+
+        let events = send(
+            &app,
+            Method::GET,
+            "/api/v1/buckets/aw-engine.synthetic/events",
+            "",
+            TEST_HOST,
+            None,
+        )
+        .await;
+        let events = response_json(events).await;
+        assert_eq!(events["events"].as_array().unwrap().len(), 2);
+        let event_id = events["events"][0]["id"].as_i64().expect("stored event id");
+
+        let count = send(
+            &app,
+            Method::GET,
+            "/api/v1/buckets/aw-engine.synthetic/events/count",
+            "",
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(response_json(count).await["count"], 2);
+
+        let event = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/buckets/aw-engine.synthetic/events/{event_id}"),
+            "",
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(response_json(event).await["event"]["id"], event_id);
+        state.close().await.expect("close synthetic datastore");
+    }
+
+    #[tokio::test]
+    async fn query_dsl_runs_against_the_synthetic_datastore() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+        let body = json!({
+            "timeperiods": ["2025-01-01T00:00:00Z/2025-01-02T00:00:00Z"],
+            "query": ["events = query_bucket(\"aw-engine.synthetic\"); RETURN = events;"]
+        })
+        .to_string();
+
+        let response = send(&app, Method::POST, "/api/v1/query", &body, TEST_HOST, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["api_version"], "v1");
+        assert_eq!(body["results"][0].as_array().unwrap().len(), 2);
+        state.close().await.expect("close synthetic datastore");
+    }
+
+    #[tokio::test]
+    async fn errors_have_stable_json_envelopes() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+
+        let missing = send(
+            &app,
+            Method::GET,
+            "/api/v1/buckets/missing",
+            "",
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(missing).await["error"]["code"], "not_found");
+
+        let malformed = send(
+            &app,
+            Method::POST,
+            "/api/v1/query",
+            "{bad json",
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(malformed).await["error"]["code"],
+            "bad_request"
+        );
+
+        let invalid_query = send(
+            &app,
+            Method::POST,
+            "/api/v1/query",
+            &json!({
+                "timeperiods": ["2025-01-01T00:00:00Z/2025-01-02T00:00:00Z"],
+                "query": [")"]
+            })
+            .to_string(),
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(invalid_query.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response_json(invalid_query).await["error"]["code"],
+            "invalid_query"
+        );
+        state.close().await.expect("close synthetic datastore");
+    }
+
+    #[tokio::test]
+    async fn host_and_origin_are_restricted_to_the_bound_loopback_origin() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+
+        let missing_host = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/health")
+                    .body(Body::empty())
+                    .expect("request without Host"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(missing_host.status(), StatusCode::BAD_REQUEST);
+
+        let invalid_host = send(
+            &app,
+            Method::GET,
+            "/api/v1/health",
+            "",
+            "192.0.2.1:5600",
+            None,
+        )
+        .await;
+        assert_eq!(invalid_host.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid_host).await["error"]["code"],
+            "invalid_host"
+        );
+
+        let invalid_origin = send(
+            &app,
+            Method::GET,
+            "/api/v1/health",
+            "",
+            TEST_HOST,
+            Some("https://example.invalid"),
+        )
+        .await;
+        assert_eq!(invalid_origin.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response_json(invalid_origin).await["error"]["code"],
+            "invalid_origin"
+        );
+
+        let mismatched_origin = send(
+            &app,
+            Method::GET,
+            "/api/v1/health",
+            "",
+            TEST_HOST,
+            Some("http://localhost:5600"),
+        )
+        .await;
+        assert_eq!(mismatched_origin.status(), StatusCode::FORBIDDEN);
+
+        let same_origin = send(
+            &app,
+            Method::GET,
+            "/api/v1/health",
+            "",
+            TEST_HOST,
+            Some("http://127.0.0.1:5600"),
+        )
+        .await;
+        assert_eq!(same_origin.status(), StatusCode::OK);
+        state.close().await.expect("close synthetic datastore");
+    }
+
+    #[tokio::test]
+    async fn request_body_and_concurrency_limits_fail_closed() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+        let oversized_body = "x".repeat(MAX_REQUEST_BODY_BYTES + 1);
+        let oversized = send(
+            &app,
+            Method::POST,
+            "/api/v1/query",
+            &oversized_body,
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let held_permits = (0..MAX_CONCURRENT_REQUESTS)
+            .map(|_| {
+                state
+                    .request_slots
+                    .clone()
+                    .try_acquire_owned()
+                    .expect("request permit")
+            })
+            .collect::<Vec<_>>();
+        let overloaded = send(&app, Method::GET, "/api/v1/health", "", TEST_HOST, None).await;
+        assert_eq!(overloaded.status(), StatusCode::SERVICE_UNAVAILABLE);
+        drop(held_permits);
+
+        let too_many_periods = json!({
+            "timeperiods": [
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z",
+                "2025-01-01T00:00:00Z/2025-01-02T00:00:00Z"
+            ],
+            "query": ["RETURN = 1;"]
+        })
+        .to_string();
+        let bounded_query = send(
+            &app,
+            Method::POST,
+            "/api/v1/query",
+            &too_many_periods,
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(bounded_query.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        state.close().await.expect("close synthetic datastore");
+    }
+
+    #[test]
+    fn query_response_serialization_enforces_the_response_limit() {
+        let payload = "x".repeat(MAX_RESPONSE_BYTES + 1);
+        assert!(bounded_json_response(&payload).is_err());
+    }
+
+    #[test]
+    fn read_only_open_does_not_create_a_missing_database() {
+        let path = temporary_database_path("missing");
+        assert!(!path.exists());
+
+        let result = open_read_only_datastore(path.to_string_lossy().into_owned());
+        assert!(result.is_err());
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn existing_database_is_served_read_only_without_migration_or_writes() {
+        let path = temporary_database_path("read-only");
+        let path_string = path.to_string_lossy().into_owned();
+        let writer = Datastore::new(path_string.clone(), false);
+        writer
+            .create_bucket(&test_bucket("existing.synthetic"))
+            .expect("create isolated test fixture");
+        writer.close();
+
+        let original_bytes = std::fs::read(&path).expect("read fixture database");
+        let datastore = open_read_only_datastore(path_string).expect("open existing DB read-only");
+        let write_attempt = datastore.create_bucket(&test_bucket("must-not-be-created"));
+        assert!(write_attempt.is_err());
+
+        let state = AppState::read_only(datastore);
+        let app = router(state.clone(), TEST_PORT);
+        let buckets = send(&app, Method::GET, "/api/v1/buckets", "", TEST_HOST, None).await;
+        assert_eq!(buckets.status(), StatusCode::OK);
+        let buckets = response_json(buckets).await;
+        assert_eq!(buckets["mode"], "read_only");
+        assert_eq!(buckets["buckets"].as_object().unwrap().len(), 1);
+        assert!(buckets["buckets"].get("must-not-be-created").is_none());
+
+        let info = send(&app, Method::GET, "/api/v1/info", "", TEST_HOST, None).await;
+        let info = response_json(info).await;
+        assert_eq!(info["mode"], "read_only");
+        assert_eq!(info["server"]["testing"], false);
+
+        state.close().await.expect("close read-only datastore");
+        let final_bytes = std::fs::read(&path).expect("read fixture database after requests");
+        assert_eq!(original_bytes, final_bytes);
+        remove_temporary_database(&path);
+    }
+}

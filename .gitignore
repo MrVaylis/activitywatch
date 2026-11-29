@@ -1,6 +1,7 @@
 build
 dist
 /target/
+**/target/
 docs
 !/docs/
 /docs/*
