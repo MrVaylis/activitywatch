@@ -51,6 +51,39 @@ python -m venv <isolated-venv>
 
 Для всех workload baseline/candidate — отдельные копии одинаковых синтетических наборов. Mandatory scenarios/platforms перечислены Q3/Q4 и профильной матрицей; unsupported/absent hardware отмечается BLOCKED или NOT_RUN. Error budget — ноль неожиданных ошибок и подтверждённых потерь; явно ожидаемые fault/overload errors считаются отдельно. Не запускать весь workload одновременно; не более двух build workers и одного benchmark run. Перед G0 требуется утверждённый reference storage mapping, параметры workloads и denominator. Сравнительные KPI пока не утверждены.
 
+## Ограниченный synthetic benchmark
+
+`scripts/tests/migration_baseline/benchmark.py` запускает исходный Python server на отдельной копии синтетической Peewee-БД. Harness использует новый профиль, собственный loopback listener, фиксированные resource/time/disk budgets, sampling всего принадлежащего ему process tree и проверку SQLite integrity после остановки. `--import-export` дополнительно проверяет отказ cross-origin import, отсутствие побочного эффекта, корректный импорт и semantic readback. Для запуска требуются `psutil` и `requests` в отдельном Python environment с runtime-зависимостями ActivityWatch. Отчёт и все временные данные создаются вне checkout.
+
+```powershell
+$run = Join-Path $env:TEMP 'aw-baseline-smoke-unique'
+<isolated-venv>/Scripts/python.exe -X utf8 -B scripts/tests/migration_baseline/benchmark.py `
+  --output $run --size smoke --runs 1 --seconds 6 --warmup 2 --queries 6 `
+  --burst-seconds 1 --max-seconds 180 --max-private-mib 512 --max-disk-mib 512 `
+  --import-export --confirm-synthetic
+```
+
+`COMPLETE` подтверждает только этот ограниченный synthetic smoke. Он не закрывает workload matrix, comparative baseline или G0. Semantic event key переводит timestamp в UTC и приводит его к миллисекундной точности в соответствии с `aw_core.models._timestamp_parse`. Fixture может содержать микросекунды, но Python `Event` намеренно отбрасывает точность ниже миллисекунды.
+
+Harness принимает `smoke`, `small` (100k), `medium` (1m) и `large` (10m) fixtures, сценарии `mixed`, `dst`, `overlap`, `arbitrary` и `privacy`, фиксированный seed и 1–3 независимых запуска. Для протокола доступны warmup до 300 с, idle/activity до 1800 с на каждый запуск, до 300 warm queries, до 100 cache-bypass queries, burst 1/10/100 RPS до 60 с с concurrency 1/4/16, query concurrency 1/4, concurrent ingest 1/10 RPS и до 100 повторных запусков API readiness. `--import-export` выполняет один полный import/export case. `--request-timeout-seconds` ограничивает HTTP read timeout в диапазоне 10–300 с. Для `medium`/`large` следует выбирать более длинный timeout, а также увеличить `--max-disk-mib` и общий `--max-seconds`.
+
+Сырые результаты находятся в output directory. `report.json` фиксирует source/submodule SHA, fixture manifest hash, версии runtime-пакетов, конфигурацию окружения, resource summaries и статусы компонентных проверок. `artifacts.json` содержит SHA-256 и размер каждого созданного файла, включая CSV/JSON samples, request records, process identity records и server log. В каждом запуске `samples.csv` собирает Private Bytes, Working Set, CPU, process count и threads с частотой 1 Hz. `requests.json` содержит HTTP status, elapsed time, response bytes и list row count. После остановки server проверяются SQLite integrity, event count, page/cache/journal/WAL statistics и semantic hash исходных fixture buckets. Для import/export проверяется также отказ запроса с чужим Origin без мутации состояния.
+
+Пример расширенного baseline capture для reference workload. Он остаётся длительным локальным тестом и должен запускаться отдельно от сборок и других benchmark runs.
+
+```powershell
+$run = Join-Path $env:TEMP ('aw-baseline-reference-' + [guid]::NewGuid().ToString('N'))
+<isolated-venv>/Scripts/python.exe -X utf8 -B scripts/tests/migration_baseline/benchmark.py `
+  --output $run --size small --runs 3 --seconds 1800 --warmup 300 `
+  --queries 300 --uncached-queries 100 --burst-seconds 60 --burst-concurrency 16 `
+  --query-concurrency 4 --concurrent-ingest-rps 10 --concurrent-ingest-seconds 60 `
+  --startup-runs 100 --max-seconds 86400 --max-private-mib 512 `
+  --max-working-set-mib 1024 --max-disk-mib 4096 --max-response-mib 32 `
+  --request-timeout-seconds 60 --confirm-synthetic
+```
+
+`classification=exploratory` сохраняется даже при `status=COMPLETE`. `COMPLETE` означает, что завершились только явно выбранные options. Все `gate_statuses` G0–G9 остаются `NOT_RUN`, пока не утверждены denominator и reference matrix, не выполнено сравнение с candidate и не собраны недостающие evidence. Повторные startup runs не очищают OS cache и не разделяют cold/warm startup. Cache-bypass queries не эквивалентны cold OS-cache queries. Один `--import-export` не заменяет три повторения для каждого размера. Harness не реализует 72h soak, UI/browser traces, wakeup/timer counters, queue depth/wait/overflow, OS disk I/O counters, crash/recovery durability matrix, multi-platform runs, package/install/upgrade и G9 owner acceptance. Эти проверки остаются `NOT_RUN`.
+
 ## M0.6 — existing packaging checks
 
 Первая попытка (системный Python 3.12.10, pytest 8.4.2):
