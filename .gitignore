@@ -6,6 +6,11 @@ docs
 !/docs/migration/
 /docs/migration/*
 !/docs/migration/*.md
+!/docs/migration/baseline/
+/docs/migration/baseline/*
+!/docs/migration/baseline/*.md
+!/docs/migration/baseline/ui/
+!/docs/migration/baseline/profile/
 other
 old
 
