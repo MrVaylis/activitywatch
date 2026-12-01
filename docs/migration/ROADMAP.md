@@ -162,10 +162,10 @@ flowchart TD
 | Документация проекта | DOCS_ONLY | этот набор документов, проверка Markdown и Git |
 | M0 | IN_PROGRESS | [STATUS.md](baseline/STATUS.md), инвентари, генератор и offline harness; G0 OPEN |
 | M1 | IN_PROGRESS | root workspace, `aw-config`, contracts и CI matrix частично реализованы; G1 OPEN |
-| M2 | PLANNED | datastore migration, write path, crash recovery и query parity |
-| M3 | IN_PROGRESS | отдельный read-only `/api/v1` slice; legacy API parity и durable writes впереди |
+| M2 | IN_PROGRESS | обе legacy SQLite-схемы через явный путь, retry первого импорта, транзакционный rollback и multiplicity; full profile, ID mapping, SQLCipher и query parity открыты |
+| M3 | IN_PROGRESS | отдельный read-only `/api/v1` slice, отказ при SQLite sidecars и неподдерживаемом encryption; legacy API parity и durable writes впереди |
 | M4–M5 | PLANNED | native collectors, runtime, CLI и tray |
-| M6 | IN_PROGRESS | SvelteKit scaffold, route map и fixture-backed API client; functional parity впереди |
+| M6 | IN_PROGRESS | функциональные fixture-backed activity/timeline/search/buckets/reports, UTC ranges, AFK и export; legacy/runtime E2E и полный UI впереди |
 | M7–M9 | PLANNED | sync/desktop, hardening, release gates и live acceptance |
 
 Шаблон записи задачи: `ID / status / owner / dependencies / commit / command+exit code / artifact / residual risk / gate decision`. Статус меняется по доказательствам, а не по наличию кода. Приёмка каждого этапа сверяется с [QUALITY-GATES.md](QUALITY-GATES.md).
