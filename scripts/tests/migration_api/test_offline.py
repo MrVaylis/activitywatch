@@ -307,6 +307,7 @@ class OfflineTests(unittest.TestCase):
                 'max_processes': 64, 'cpu_rate': windows_cpu_rate_limit(logical_processors),
                 'logical_processors': logical_processors, 'process_time_100ns': 600_000_000,
                 'job_time_100ns': 600_000_000,
+                'process_ids': [123, 125],
             }
             evidence = check_windows_isolation(
                 root, env, job, 123, 123, '127.0.0.1', '127.0.0.1', temp_parent,
@@ -314,12 +315,108 @@ class OfflineTests(unittest.TestCase):
             self.assertFalse(evidence['host_filesystem_restricted'])
             self.assertFalse(evidence['registry_access_restricted'])
             self.assertFalse(evidence['network_egress_restricted'])
+            self.assertTrue(check_windows_isolation(
+                root, env, job, 123, 125, '127.0.0.1', '127.0.0.1', temp_parent,
+            )['loopback_listener_verified'])
 
             changed = dict(env, AW_DATA_DIR=str(Path.home()))
             with self.assertRaisesRegex(ValueError, 'временн'):
                 check_windows_isolation(root, changed, job, 123, 123, '127.0.0.1', '127.0.0.1', temp_parent)
             with self.assertRaisesRegex(ValueError, 'listener'):
                 check_windows_isolation(root, env, job, 123, 124, '127.0.0.1', '127.0.0.1', temp_parent)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job Object integration test')
+    def test_windows_venv_listener_is_owned_by_capture_job(self):
+        import venv
+
+        from windows_capture import (isolated_environment, launch_process, listener_pids,
+                                     owned_listener, pin_executable, reserve_port,
+                                     temporary_capture_directory, transport_for)
+
+        with temporary_capture_directory(prefix='aw-venv-listener-test-') as tmp:
+            root = Path(tmp)
+            venv.EnvBuilder(with_pip=False, symlinks=False).create(root / 'venv')
+            executable = root / 'venv' / 'Scripts' / 'python.exe'
+            env = isolated_environment(root, 'python', executable)
+            port = reserve_port()
+            code = (
+                'from http.server import BaseHTTPRequestHandler, HTTPServer\n'
+                'class Handler(BaseHTTPRequestHandler):\n'
+                '    def do_GET(self):\n'
+                '        body = b\'{"synthetic":true}\'\n'
+                '        self.send_response(200)\n'
+                '        self.send_header("Content-Type", "application/json")\n'
+                '        self.send_header("Content-Length", str(len(body)))\n'
+                '        self.end_headers()\n'
+                '        self.wfile.write(body)\n'
+                f'HTTPServer(("127.0.0.1", {port}), Handler).serve_forever()\n'
+            )
+            job = WindowsJob(memory_bytes=512 * 1024 * 1024, max_processes=8)
+            process = None
+            try:
+                with open(os.devnull, 'rb', buffering=0) as stdin_file, (root / 'server.log').open('wb', buffering=0) as log_file:
+                    with pin_executable(executable, file_hash(executable)):
+                        process = launch_process([str(executable), '-I', '-B', '-c', code], executable,
+                                                 root, env, stdin_file, log_file, job)
+                    deadline = time.monotonic() + 8
+                    while not listener_pids(port) and time.monotonic() < deadline and process.poll() is None:
+                        time.sleep(0.05)
+                    owners = listener_pids(port)
+                    self.assertEqual(len(owners), 1)
+                    self.assertTrue(owned_listener(process, port),
+                                    f'venv launcher PID={process.pid}, listener PID={owners[0]}')
+                    records = []
+                    response = transport_for(process, port, time.monotonic() + 5, records)(
+                        {'method': 'GET', 'path': '/api/0/synthetic'},
+                    )
+                    self.assertEqual(response['body'], {'synthetic': True})
+                    self.assertEqual(len(records), 1)
+                    self.assertEqual(base64.b64decode(records[0]['body_base64']), b'{"synthetic":true}')
+                    self.assertEqual(response_from_wire(records[0]), response)
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as unrelated:
+                        unrelated.bind(('127.0.0.1', 0))
+                        unrelated.listen(1)
+                        self.assertFalse(owned_listener(process, unrelated.getsockname()[1]))
+                    job.terminate()
+                    process.wait(5)
+                    self.assertTrue(job.wait_empty(5))
+                    self.assertEqual(job.process_ids(), [])
+            finally:
+                try:
+                    job.terminate()
+                    if process is not None:
+                        process.wait(5)
+                    self.assertTrue(job.wait_empty(5))
+                finally:
+                    job.close()
+                    if process is not None:
+                        process.close()
+        self.assertFalse(root.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows temporary profile cleanup test')
+    def test_windows_cleanup_retries_only_sharing_violations(self):
+        from unittest.mock import Mock
+
+        from windows_capture import temporary_capture_directory
+
+        sharing_error = PermissionError('synthetic sharing violation')
+        sharing_error.winerror = 32
+        denied_error = PermissionError('synthetic access denied')
+        denied_error.winerror = 5
+        directory = SimpleNamespace(name='synthetic-profile', cleanup=Mock(side_effect=[sharing_error, None]))
+        with patch('windows_capture.tempfile.TemporaryDirectory', return_value=directory):
+            with patch('windows_capture.time.sleep') as sleep:
+                with temporary_capture_directory(prefix='aw-test-') as name:
+                    self.assertEqual(name, 'synthetic-profile')
+            sleep.assert_called_once_with(0.05)
+        self.assertEqual(directory.cleanup.call_count, 2)
+
+        directory.cleanup = Mock(side_effect=denied_error)
+        with patch('windows_capture.tempfile.TemporaryDirectory', return_value=directory):
+            with self.assertRaises(PermissionError):
+                with temporary_capture_directory(prefix='aw-test-'):
+                    pass
+        directory.cleanup.assert_called_once()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows Job Object integration test')
     def test_windows_job_contains_child_processes_and_terminates_tree(self):

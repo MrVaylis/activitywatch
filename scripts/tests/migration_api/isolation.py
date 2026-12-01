@@ -162,12 +162,15 @@ def check_windows_isolation(root, env, job, process_pid, listener_pid, listener_
         raise ValueError('В capture не допускаются ключи или внешние database overrides')
     if listener_ip != '127.0.0.1' or transport_ip != '127.0.0.1':
         raise ValueError('Capture должен использовать только IPv4 loopback')
-    if type(process_pid) is not int or process_pid <= 0 or listener_pid != process_pid:
-        raise ValueError('Loopback listener не принадлежит основному capture process')
-
     required = ('job_object', 'assigned', 'kill_on_close', 'cpu_hard_cap')
     if not isinstance(job, dict) or any(job.get(name) is not True for name in required):
         raise ValueError('Windows Job Object не подтверждён чтением системных параметров')
+    process_ids = job.get('process_ids')
+    if (not isinstance(process_ids, list) or not process_ids
+            or any(type(pid) is not int or pid <= 0 for pid in process_ids)
+            or type(process_pid) is not int or type(listener_pid) is not int
+            or process_pid not in process_ids or listener_pid not in process_ids):
+        raise ValueError('Loopback listener не принадлежит выделенному Windows Job Object')
     limits = ('memory_bytes', 'process_memory_bytes', 'max_processes', 'cpu_rate',
               'logical_processors', 'process_time_100ns', 'job_time_100ns')
     if any(type(job.get(name)) is not int for name in limits):
@@ -264,11 +267,19 @@ class WindowsJob:
                 ('TotalTerminatedProcesses', wintypes.DWORD),
             ]
 
+        class BasicProcessIdList(ctypes.Structure):
+            _fields_ = [
+                ('NumberOfAssignedProcesses', wintypes.DWORD),
+                ('NumberOfProcessIdsInList', wintypes.DWORD),
+                ('ProcessIdList', ctypes.c_size_t * WINDOWS_MAX_PROCESSES),
+            ]
+
         self._ctypes = ctypes
         self._wintypes = wintypes
         self._extended_limit_type = ExtendedLimitInformation
         self._cpu_rate_type = CpuRateControlInformation
         self._accounting_type = BasicAccountingInformation
+        self._process_id_list_type = BasicProcessIdList
         self.logical_processors = os.cpu_count() or 1
         cpu_rate = windows_cpu_rate_limit(self.logical_processors) if cpu_rate is None else cpu_rate
         if (type(memory_bytes) is not int or not 0 < memory_bytes <= WINDOWS_MAX_MEMORY
@@ -379,15 +390,25 @@ class WindowsJob:
             'process_time_100ns': int(limits.BasicLimitInformation.PerProcessUserTimeLimit),
             'job_time_100ns': int(limits.BasicLimitInformation.PerJobUserTimeLimit),
             'active_processes': int(accounting.ActiveProcesses),
+            'process_ids': self.process_ids(),
         }
+
+    def process_ids(self):
+        # Venv redirector на Windows запускает интерпретатор отдельным
+        # процессом. Читаем состав только нашего Job Object из ядра.
+        result = self._query(3, self._process_id_list_type)
+        count = result.NumberOfProcessIdsInList
+        if count != result.NumberOfAssignedProcesses or count > WINDOWS_MAX_PROCESSES:
+            raise RuntimeError('Не удалось получить полный состав Windows Job Object')
+        return sorted(int(pid) for pid in result.ProcessIdList[:count])
 
     def wait_empty(self, timeout):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self._query(1, self._accounting_type).ActiveProcesses == 0:
+            if self._query(1, self._accounting_type).ActiveProcesses == 0 and not self.process_ids():
                 return True
             time.sleep(0.05)
-        return self._query(1, self._accounting_type).ActiveProcesses == 0
+        return self._query(1, self._accounting_type).ActiveProcesses == 0 and not self.process_ids()
 
     def terminate(self):
         if self.handle and not self._kernel32.TerminateJobObject(self.handle, 1):
@@ -420,7 +441,7 @@ def artifact_hash(engine, executable):
         raise ValueError('Reparse point не допускается в Python artifact')
     if executable.parent.name.casefold() not in ('bin', 'scripts') or not config.is_file():
         raise ValueError('Python executable должен принадлежать отдельному venv')
-    values = dict(line.split('=', 1) for line in config.read_text().splitlines() if '=' in line)
+    values = dict(line.split('=', 1) for line in config.read_text(encoding='utf-8').splitlines() if '=' in line)
     values = {key.strip().lower(): value.strip().lower() for key, value in values.items()}
     if values.get('include-system-site-packages') != 'false':
         raise ValueError('Python venv не должен наследовать system-site-packages')

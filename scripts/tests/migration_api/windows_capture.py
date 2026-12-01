@@ -31,13 +31,34 @@ SERVER_START_SECONDS = 20
 PROCESS_WAIT_SECONDS = 5
 
 
+@contextmanager
+def temporary_capture_directory(*, prefix, dir=None):
+    """Retry Windows handle-release races, but never silently retain a profile."""
+    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=dir)
+    try:
+        yield directory.name
+    finally:
+        deadline = time.monotonic() + PROCESS_WAIT_SECONDS
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as exc:
+                # После завершения Job Object системные handles ещё могут
+                # кратковременно блокировать удаление собственного каталога.
+                if getattr(exc, 'winerror', None) not in (32, 33) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
 class WindowsProcess:
     """Own the suspended primary thread and process handles returned by CreateProcess."""
 
-    def __init__(self, process_handle, thread_handle, pid):
+    def __init__(self, process_handle, thread_handle, pid, job):
         self.handle = process_handle
         self.thread_handle = thread_handle
         self.pid = pid
+        self.job = job
         self._kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
         self._kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
         self._kernel32.ResumeThread.restype = wintypes.DWORD
@@ -190,29 +211,48 @@ def listener_pids(port):
     get_table.restype = wintypes.DWORD
 
     size = wintypes.DWORD()
-    result = get_table(None, ctypes.byref(size), False, 2, 3, 0)  # AF_INET, listener table
-    if result != 122:  # ERROR_INSUFFICIENT_BUFFER
-        raise ctypes.WinError(result)
-    buffer = ctypes.create_string_buffer(size.value)
-    result = get_table(buffer, ctypes.byref(size), False, 2, 3, 0)
+    buffer = None
+    # Таблица меняется параллельно с работой остальных локальных процессов.
+    for _ in range(4):
+        result = get_table(buffer, ctypes.byref(size), False, 2, 3, 0)
+        if result != 122:  # ERROR_INSUFFICIENT_BUFFER
+            break
+        if not 0 < size.value <= 16 * 1024 * 1024:
+            raise RuntimeError('Недопустимый размер таблицы IPv4 listeners')
+        buffer = ctypes.create_string_buffer(size.value)
     if result != 0:
         raise ctypes.WinError(result)
+    if buffer is None or ctypes.sizeof(buffer) < ctypes.sizeof(wintypes.DWORD):
+        raise RuntimeError('Неполная таблица IPv4 listeners')
 
     count = wintypes.DWORD.from_buffer(buffer).value
     rows = []
     row_size = ctypes.sizeof(TcpRowOwnerPid)
     first_row = ctypes.addressof(buffer) + ctypes.sizeof(wintypes.DWORD)
+    if count > (ctypes.sizeof(buffer) - ctypes.sizeof(wintypes.DWORD)) // row_size:
+        raise RuntimeError('Неполная таблица IPv4 listeners')
     loopback = struct.unpack('!I', socket.inet_aton('127.0.0.1'))[0]
     for index in range(count):
         row = TcpRowOwnerPid.from_address(first_row + index * row_size)
-        if (row.state == 2 and socket.ntohl(row.local_address) == loopback
-                and socket.ntohs(row.local_port & 0xFFFF) == port):
+        if row.state != 2 or socket.ntohs(row.local_port & 0xFFFF) != port:
+            continue
+        address = socket.ntohl(row.local_address)
+        if address == 0:  # Не допускаем competing wildcard listener.
+            return []
+        if address == loopback:
             rows.append(int(row.owner_pid))
     return sorted(rows)
 
 
 def owned_listener(process, port):
-    return listener_pids(port) == [process.pid]
+    """Return the unique loopback listener PID only if it belongs to our job."""
+    if process.poll() is not None:
+        return None
+    owners = listener_pids(port)
+    if len(owners) != 1:
+        return None
+    members = process.job.process_ids()
+    return owners[0] if process.pid in members and owners[0] in members else None
 
 
 @contextmanager
@@ -322,7 +362,7 @@ def launch_process(command, executable, cwd, env, stdin_file, log_file, job):
         raise duplicate_error
 
     try:
-        process = WindowsProcess(process_handle, thread_handle, pid)
+        process = WindowsProcess(process_handle, thread_handle, pid, job)
     except BaseException:
         _terminate_raw_process(process_handle, thread_handle)
         raise
@@ -381,7 +421,8 @@ def transport_for(process, port, deadline, records=None):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError('Общий deadline Windows capture превышен')
-        if process.poll() is not None or not owned_listener(process, port):
+        owner = owned_listener(process, port)
+        if not owner:
             raise RuntimeError('Тестовый процесс не владеет loopback-портом')
         path = request['path']
         if not path.startswith('/api/0/') or path.startswith('//'):
@@ -395,10 +436,14 @@ def transport_for(process, port, deadline, records=None):
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=min(5, remaining))
         expired = threading.Event()
         timer = None
+        connected_socket = None
+        response = None
 
         def abort_connection():
             expired.set()
-            sock = connection.sock
+            # HTTPConnection может передать socket HTTPResponse и обнулить
+            # connection.sock при Connection: close, пока body ещё читается.
+            sock = connected_socket
             if sock is not None:
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
@@ -411,9 +456,10 @@ def transport_for(process, port, deadline, records=None):
 
         try:
             connection.connect()
+            connected_socket = connection.sock
             if time.monotonic() >= deadline:
                 raise TimeoutError('Общий deadline Windows capture превышен')
-            if process.poll() is not None or not owned_listener(process, port):
+            if owned_listener(process, port) != owner:
                 raise RuntimeError('Loopback listener сменил владельца после connect')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -421,7 +467,7 @@ def transport_for(process, port, deadline, records=None):
             timer = threading.Timer(remaining, abort_connection)
             timer.daemon = True
             timer.start()
-            connection.sock.settimeout(min(5, remaining))
+            connected_socket.settimeout(min(5, remaining))
             connection.request(request['method'], path, payload, headers)
             response = connection.getresponse()
             chunks = []
@@ -430,8 +476,11 @@ def transport_for(process, port, deadline, records=None):
                 remaining = deadline - time.monotonic()
                 if expired.is_set() or remaining <= 0:
                     raise TimeoutError('Общий deadline Windows capture превышен')
-                if connection.sock is not None:
-                    connection.sock.settimeout(min(5, remaining))
+                # read1() закрывает HTTPResponse при исчерпании Content-Length.
+                # Для Connection: close это может закрыть и системный socket.
+                if response.isclosed():
+                    break
+                connected_socket.settimeout(min(5, remaining))
                 chunk = response.read1(min(64 * 1024, MAX_RESPONSE + 1 - total))
                 if not chunk:
                     break
@@ -464,6 +513,8 @@ def transport_for(process, port, deadline, records=None):
         finally:
             if timer is not None:
                 timer.cancel()
+            if response is not None:
+                response.close()
             connection.close()
     return transport
 
@@ -495,7 +546,7 @@ def capture_windows(engine, executable, source_label, manifest):
     if contains_reparse_point(temp_parent) or not temp_parent.is_dir():
         raise ValueError('AW_MIGRATION_TEMP_ROOT должен быть обычным существующим каталогом без reparse points')
     temp_parent = temp_parent.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix='aw-migration-capture-', dir=temp_parent) as temporary:
+    with temporary_capture_directory(prefix='aw-migration-capture-', dir=temp_parent) as temporary:
         root = Path(temporary)
         env = isolated_environment(root, engine, executable)
         port = reserve_port()
@@ -532,8 +583,9 @@ def capture_windows(engine, executable, source_label, manifest):
                         or not info['body']['version']):
                     raise RuntimeError('Не подтверждён testing mode')
 
+                listener_pid = owned_listener(process, port)
                 isolation = check_windows_isolation(
-                    root, env, job.evidence(), process.pid, process.pid,
+                    root, env, job.evidence(), process.pid, listener_pid,
                     '127.0.0.1', '127.0.0.1', temp_parent,
                 )
                 records = []
