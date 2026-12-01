@@ -96,13 +96,14 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
   if (normalizedPath === '/timeline') {
     return route('timeline', 'Лента событий', 'Хронологический список синтетических событий', true);
   }
-  if (first === 'trends' && !second) {
-    return route('trends', 'Тренды', 'Сравнение активности по периодам и устройствам');
-  }
-  if (first === 'trends' && second) {
-    return route('trends', 'Тренды устройства', 'Маршрут трендов с выбранным устройством', false, {
-      host: second,
-    });
+  if (first === 'trends' && segments.length <= 2) {
+    return route(
+      'trends',
+      'Тренды',
+      'Сравнение активности по периодам и устройствам',
+      true,
+      second ? { host: second } : undefined,
+    );
   }
   if (normalizedPath === '/report')
     return route('report', 'Отчёты', 'Сводка и экспорт синтетической активности', true);

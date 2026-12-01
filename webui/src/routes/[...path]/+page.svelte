@@ -15,6 +15,7 @@
   import Card from '$lib/components/ui/card.svelte';
   import ActivityExplorer from '$lib/components/activity-explorer.svelte';
   import BucketsPanel from '$lib/components/buckets-panel.svelte';
+  import TrendsPanel from '$lib/components/trends-panel.svelte';
   import { api } from '$lib/api';
   import { RequestState } from '$lib/api/request-state.svelte';
   import type { ActivityEvent, BucketMetadata, ServerInfo } from '$lib/api/types';
@@ -191,6 +192,8 @@
   {#key route.kind === 'bucket' ? (route.params?.id ?? route.kind) : route.kind}
     <ActivityExplorer kind={route.kind} title={route.title} params={route.params} />
   {/key}
+{:else if route.kind === 'trends'}
+  <TrendsPanel requestedHost={route.params?.host} />
 {:else if route.kind === 'buckets'}
   <BucketsPanel />
 {:else if route.kind === 'settings'}
