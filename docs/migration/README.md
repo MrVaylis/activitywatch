@@ -9,6 +9,7 @@
 | [ROADMAP.md](ROADMAP.md) | Порядок реализации, зависимости, задачи и контрольные точки |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Целевая архитектура, ответственность компонентов и переход со старой поставки |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | Матрица модулей, API, данных, платформ и Web UI |
+| [PARITY-MATRIX.md](PARITY-MATRIX.md) | Migration Parity Matrix: сопоставление legacy/target, evidence и обязательные сценарии |
 | [QUALITY-GATES.md](QUALITY-GATES.md) | Метрики, протокол измерений, матрица тестов, правила допуска |
 | [RISK-REGISTER.md](RISK-REGISTER.md) | Риски, признаки обнаружения, меры и условия блокировки |
 | [M0 STATUS](baseline/STATUS.md) | Текущие статусы, коммиты, evidence и оставшиеся условия G0 |
