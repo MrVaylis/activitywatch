@@ -14,6 +14,10 @@ from typing import List, Optional, Tuple
 FIELD_RE = re.compile(r'^\s*([a-zA-Z0-9_-]+)\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:\.|-|$)")
 REVISION_RE = re.compile(r"#([0-9a-f]{40})$")
+SERVER_SOURCE_RE = re.compile(
+    r"^git\+https://github\.com/(?:ActivityWatch|MrVaylis)/aw-server-rust(?:\.git)?[?#]",
+    re.IGNORECASE,
+)
 
 
 def major_minor(version: str) -> str:
@@ -47,7 +51,7 @@ def read_locked_server(cargo_lock: Path) -> Tuple[str, str]:
         source = fields.get("source", "")
         if (
             fields.get("name") == "aw-server"
-            and "ActivityWatch/aw-server-rust" in source
+            and SERVER_SOURCE_RE.match(source)
         ):
             revision = REVISION_RE.search(source)
             if not revision:

@@ -36,16 +36,29 @@ def test_read_package_version(tmp_path: Path):
     assert read_package_version(cargo_toml) == "0.14.0"
 
 
-def test_read_locked_server(tmp_path: Path):
+@pytest.mark.parametrize("owner", ["ActivityWatch", "MrVaylis"])
+def test_read_locked_server(tmp_path: Path, owner: str):
     cargo_lock = tmp_path / "Cargo.lock"
     cargo_lock.write_text(
         '[[package]]\nname = "other"\nversion = "1.0.0"\n\n'
         '[[package]]\nname = "aw-server"\nversion = "0.14.0"\n'
-        'source = "git+https://github.com/ActivityWatch/aw-server-rust.git?branch=master#'
+        f'source = "git+https://github.com/{owner}/aw-server-rust.git?branch=master#'
         f'{REVISION}"\n'
     )
 
     assert read_locked_server(cargo_lock) == ("0.14.0", REVISION)
+
+
+def test_read_locked_server_rejects_unrelated_repository(tmp_path: Path):
+    cargo_lock = tmp_path / "Cargo.lock"
+    cargo_lock.write_text(
+        '[[package]]\nname = "aw-server"\nversion = "0.14.0"\n'
+        'source = "git+https://github.com/unrelated/aw-server-rust.git?branch=master#'
+        f'{REVISION}"\n'
+    )
+
+    with pytest.raises(ValueError, match="found 0"):
+        read_locked_server(cargo_lock)
 
 
 def test_valid_when_release_line_and_revisions_match():
