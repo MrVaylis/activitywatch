@@ -1,7 +1,8 @@
-"""Запись ответов одного явно выбранного сервера в одноразовой Linux-среде.
+"""Запись ответов одного явно выбранного сервера в изолированной среде.
 
-Не предназначено для Windows, обычной пользовательской установки или URL
-существующего сервера. Выводит trace в stdout; не устанавливает зависимости.
+Linux использует одноразовый контейнер, Windows — временный профиль и Job Object.
+Не предназначено для обычной пользовательской установки или URL существующего
+сервера. Выводит trace в stdout; не устанавливает зависимости.
 """
 
 import argparse
@@ -113,17 +114,25 @@ def deadline_exceeded(*_):
     raise TimeoutError('Общий deadline capture превышен')
 
 
-def capture(engine, executable, source_label, manifest):
-    if sys.platform != 'linux':
-        raise RuntimeError('Capture разрешён только в одноразовой Linux-среде')
-    isolation = inspect_isolation()
-    previous = signal.signal(signal.SIGALRM, deadline_exceeded)
-    signal.alarm(120)
-    try:
-        return capture_bounded(engine, executable, source_label, manifest, isolation)
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
+def capture(engine, executable, source_label, manifest, isolation_mode=None):
+    if sys.platform == 'linux' and isolation_mode == 'linux':
+        isolation = inspect_isolation()
+        previous = signal.signal(signal.SIGALRM, deadline_exceeded)
+        signal.alarm(120)
+        try:
+            return capture_bounded(engine, executable, source_label, manifest, isolation)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+    if sys.platform == 'win32' and isolation_mode == 'windows':
+        from windows_capture import capture_windows
+
+        return capture_windows(engine, executable, source_label, manifest)
+    if sys.platform == 'linux':
+        raise RuntimeError('На Linux требуется явный флаг --isolated-linux')
+    if sys.platform == 'win32':
+        raise RuntimeError('На Windows требуется явный флаг --isolated-windows')
+    raise RuntimeError(f'Capture не поддерживает платформу {sys.platform}')
 
 
 def capture_bounded(engine, executable, source_label, manifest, isolation):
@@ -201,10 +210,14 @@ def main():
     parser.add_argument('executable', type=Path)
     parser.add_argument('--source-label', required=True, help='SHA исходников, использованных при сборке/установке')
     parser.add_argument('--build-manifest', required=True, type=Path, help='Внешний manifest проверенной изолированной сборки')
-    parser.add_argument('--isolated-linux', action='store_true', required=True)
+    isolation = parser.add_mutually_exclusive_group(required=True)
+    isolation.add_argument('--isolated-linux', action='store_true')
+    isolation.add_argument('--isolated-windows', action='store_true')
     args = parser.parse_args()
     manifest = json.loads(args.build_manifest.read_text(encoding='utf-8'))
-    print(json.dumps(capture(args.engine, args.executable, args.source_label, manifest), indent=2, ensure_ascii=True))
+    isolation_mode = 'linux' if args.isolated_linux else 'windows'
+    print(json.dumps(capture(args.engine, args.executable, args.source_label, manifest, isolation_mode),
+                     indent=2, ensure_ascii=True))
 
 
 if __name__ == '__main__':

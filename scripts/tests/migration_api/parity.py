@@ -99,7 +99,11 @@ def reject_nonfinite_json(value):
 
 def response_from_wire(record):
     """Восстанавливает сравниваемый ответ из сохранённых HTTP entity bytes."""
-    if set(record) != {'request', 'status', 'reason', 'http_version', 'headers', 'body_base64'}:
+    required = {'request', 'status', 'reason', 'http_version', 'headers', 'body_base64'}
+    optional = {'redacted_fields', 'original_body_sha256'}
+    if (not isinstance(record, dict) or not required.issubset(record)
+            or set(record) - required - optional
+            or (('redacted_fields' in record) != ('original_body_sha256' in record))):
         raise ValueError('Неверная форма wire record')
     if type(record['status']) is not int or not 100 <= record['status'] <= 599:
         raise ValueError('Неверный HTTP status')
@@ -145,6 +149,22 @@ def validate_wire(trace):
         record = records[case['id']]
         if canonical(record.get('request')) != canonical(request):
             raise ValueError(f'{case["id"]}: wire request mismatch')
+        if 'redacted_fields' in record or 'original_body_sha256' in record:
+            fields = record.get('redacted_fields')
+            digest = record.get('original_body_sha256')
+            body = response_from_wire(record)['body']
+            expected_fields = ['hostname']
+            if isinstance(body, dict) and body.get('device_id') is not None:
+                if not isinstance(body['device_id'], str):
+                    raise ValueError('Некорректный тип info device_id в wire record')
+                expected_fields.append('device_id')
+            if (case['id'] != 'info' or fields != expected_fields
+                    or not isinstance(digest, str)
+                    or not re.fullmatch('[0-9a-f]{64}', digest)):
+                raise ValueError('Некорректная redaction metadata в wire record')
+            if (not isinstance(body, dict) or body.get('hostname') != 'aw-migration'
+                    or ('device_id' in expected_fields and body.get('device_id') != 'synthetic-device')):
+                raise ValueError('Wire record содержит некорректные redacted info fields')
         return response_from_wire(record)
 
     rebuilt = replay(transport, trace['engine'], 'runtime')
@@ -173,22 +193,61 @@ def validate_provenance(trace, engine, manifest):
     if engine == 'rust' and provenance['artifact_sha256'] != provenance['executable_sha256']:
         raise ValueError('rust: artifact и executable должны совпадать')
     isolation = provenance.get('isolation', {})
-    required = ('non_root', 'capabilities_dropped', 'no_new_privs', 'private_cgroup_v2',
-                'readonly_rootfs', 'tmpfs', 'mount_allowlist')
-    if (not isinstance(isolation, dict) or any(isolation.get(k) is not True for k in required)
-            or isolation.get('interfaces') != ['lo'] or isolation.get('hostname') != 'aw-migration'
-            or provenance.get('profile') != 'testing' or provenance.get('owned_loopback_listener') is not True):
-        raise ValueError(f'{engine}: isolation evidence missing')
-    limits = ('memory_bytes', 'swap_bytes', 'pids', 'cpu_quota', 'cpu_period')
-    if (any(type(isolation.get(k)) is not int for k in limits)
-            or not 0 < isolation['memory_bytes'] <= 1024 ** 3 or isolation['swap_bytes'] != 0
-            or not 0 < isolation['pids'] <= 64 or not 0 < isolation['cpu_quota'] <= isolation['cpu_period']):
-        raise ValueError(f'{engine}: isolation resource limits invalid')
+    platform = isolation.get('platform', 'linux') if isinstance(isolation, dict) else None
+    if platform == 'linux':
+        required = ('non_root', 'capabilities_dropped', 'no_new_privs', 'private_cgroup_v2',
+                    'readonly_rootfs', 'tmpfs', 'mount_allowlist')
+        if (any(isolation.get(k) is not True for k in required)
+                or isolation.get('interfaces') != ['lo'] or isolation.get('hostname') != 'aw-migration'
+                or provenance.get('profile') != 'testing' or provenance.get('owned_loopback_listener') is not True):
+            raise ValueError(f'{engine}: isolation evidence missing')
+        limits = ('memory_bytes', 'swap_bytes', 'pids', 'cpu_quota', 'cpu_period')
+        if (any(type(isolation.get(k)) is not int for k in limits)
+                or not 0 < isolation['memory_bytes'] <= 1024 ** 3 or isolation['swap_bytes'] != 0
+                or not 0 < isolation['pids'] <= 64 or not 0 < isolation['cpu_quota'] <= isolation['cpu_period']):
+            raise ValueError(f'{engine}: isolation resource limits invalid')
+    elif platform == 'windows':
+        required = ('temporary_user_dirs', 'isolated_profile', 'isolated_storage_roots',
+                    'job_object', 'job_assigned', 'job_kill_on_close', 'cpu_hard_cap',
+                    'loopback_listener_verified', 'loopback_transport', 'legacy_import_disabled')
+        if (any(isolation.get(k) is not True for k in required)
+                or isolation.get('hostname') != 'aw-migration'
+                or isolation.get('host_filesystem_restricted') is not False
+                or isolation.get('registry_access_restricted') is not False
+                or isolation.get('network_egress_restricted') is not False
+                or provenance.get('profile') != 'testing'
+                or provenance.get('owned_loopback_listener') is not True):
+            raise ValueError(f'{engine}: Windows capture evidence missing')
+        limits = ('memory_bytes', 'process_memory_bytes', 'max_processes', 'cpu_rate',
+                  'logical_processors', 'process_time_100ns', 'job_time_100ns')
+        if any(type(isolation.get(k)) is not int for k in limits):
+            raise ValueError(f'{engine}: Windows Job Object limits missing')
+        from isolation import windows_cpu_rate_limit
+
+        try:
+            cpu_rate_limit = windows_cpu_rate_limit(isolation['logical_processors'])
+        except ValueError:
+            cpu_rate_limit = 0
+        if (not 0 < isolation['memory_bytes'] <= 1024 ** 3
+                or not 0 < isolation['process_memory_bytes'] <= 1024 ** 3
+                or not 0 < isolation['max_processes'] <= 64
+                or not 0 < isolation['cpu_rate'] <= cpu_rate_limit
+                or not 0 < isolation['process_time_100ns'] <= 60 * 10_000_000
+                or not 0 < isolation['job_time_100ns'] <= 60 * 10_000_000):
+            raise ValueError(f'{engine}: Windows Job Object limits invalid')
+    else:
+        raise ValueError(f'{engine}: unsupported runtime isolation platform')
     validate_wire(trace)
-    info = response_from_wire(trace['wire_responses']['info'])['body']
+    info_wire = trace['wire_responses']['info']
+    info = response_from_wire(info_wire)['body']
     if (not isinstance(info, dict) or info.get('testing') is not True or info.get('profile') != 'testing'
             or info.get('hostname') != isolation['hostname'] or info.get('version') != provenance['reported_version']):
         raise ValueError(f'{engine}: runtime info mismatch')
+    if platform == 'windows':
+        redacted_fields = info_wire.get('redacted_fields')
+        if (not isinstance(redacted_fields, list)
+                or isolation.get('redacted_info_fields') != redacted_fields):
+            raise ValueError(f'{engine}: Windows info redaction metadata mismatch')
 
 
 def check_body(response, check):
