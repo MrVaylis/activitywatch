@@ -73,13 +73,16 @@ dependencies = [
 name = "aw-engine"
 version = "0.1.0"
 dependencies = [
+ "aw-config",
  "aw-datastore",
  "aw-models",
  "aw-query",
  "axum",
  "chrono",
+ "dirs",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tower",
 ]

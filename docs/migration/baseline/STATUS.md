@@ -35,10 +35,10 @@ Gate G0 остаётся OPEN до получения golden traces в подт�
 | Область | Статус | Проверенное состояние |
 |---|---|---|
 | M1.1 workspace | PARTIAL | Корневой workspace и единый `Cargo.lock` включают `aw-config`, `aw-contracts` и `aw-engine`. Остальные legacy workspaces и исходные репозитории ещё не консолидированы |
-| M1.3 configuration | PARTIAL | `aw-config` содержит resolver путей, versioned TOML, database discovery и локальный ownership registry. 17 synthetic tests PASS. Продуктовые адаптеры и полная миграция profile state не подключены |
+| M1.3 configuration | PARTIAL | `aw-config` содержит resolver путей, versioned TOML, database discovery и локальный ownership registry. 17 resolver tests и 4 `aw-engine` adapter tests PASS. `aw-engine` разрешает явный `AW_ENGINE_DB_PATH` через `aw-config`, проверяет Local/Roaming candidates и fail-closed блокирует неоднозначную историю. Legacy consumers, межпроцессный writer ownership и полная миграция profile state остаются открыты |
 | M1.4 contracts | PARTIAL | `aw-contracts` schema/export и TypeScript generation drift checks PASS. Полный перечень runtime контрактов ещё не закрыт |
 | M1.5 CI | PARTIAL | Добавлена Windows/Linux/macOS workflow matrix. Локальные Windows проверки PASS, удалённые платформенные CI runs ещё не получены |
-| M3 API vertical | PARTIAL | `apps/aw-engine` предоставляет отдельный `/api/v1` synthetic/read-only slice. 10 workspace tests и локальный process smoke для health/info/buckets, 404 и 405 PASS. Legacy `/api/0` parity и durable write path не реализованы |
+| M3 API vertical | PARTIAL | `apps/aw-engine` предоставляет отдельный `/api/v1` synthetic/read-only slice. 14 `aw-engine` tests и локальный process smoke для health/info/buckets, 404 и 405 PASS. Явный `AW_ENGINE_DB_PATH` проходит через `aw-config` discovery, а конфликтующие Local/Roaming histories блокируются. Legacy `/api/0` parity и durable write path не реализованы |
 | M6 frontend | PARTIAL | `webui` SvelteKit scaffold, legacy route map, typed API client, fixture transport и cache/request-state. 17 Bun tests, Svelte diagnostics, production build и Prettier PASS. Visual/E2E/accessibility и API runtime acceptance NOT_RUN |
 
 Эти реализации не меняют состояние gates. M1–M9 остаются незавершёнными до выполнения зависимых требований ROADMAP и получения полного evidence.

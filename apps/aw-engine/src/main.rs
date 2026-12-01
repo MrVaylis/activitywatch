@@ -1,8 +1,12 @@
+mod config;
+
 use std::env;
 use std::error::Error;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::path::PathBuf;
 
+use aw_config::Environment;
 use aw_engine::{open_read_only_datastore, router, seed_synthetic_datastore, AppState};
 use tokio::net::TcpListener;
 
@@ -23,12 +27,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let state = match env::var_os("AW_ENGINE_DB_PATH") {
         Some(path) => {
-            let path = path.to_string_lossy().into_owned();
+            let defaults = config::desktop_defaults()?;
+            let environment = Environment::capture()?;
+            let testing_layout = config::testing_layout_from_environment()?;
+            let path = config::resolve_database_path(
+                &defaults,
+                &environment,
+                PathBuf::from(path),
+                testing_layout,
+            )?;
+            let path = path
+                .to_str()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "AW_ENGINE_DB_PATH must be a valid Unicode path",
+                    )
+                })?
+                .to_owned();
             let datastore =
                 tokio::task::spawn_blocking(move || open_read_only_datastore(path)).await??;
             AppState::read_only(datastore)
         }
         None => {
+            if config::has_path_configuration() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "AW_ENGINE_DB_PATH is required when ActivityWatch path or profile overrides are set",
+                )
+                .into());
+            }
             let datastore = tokio::task::spawn_blocking(seed_synthetic_datastore).await??;
             AppState::new(datastore)
         }
