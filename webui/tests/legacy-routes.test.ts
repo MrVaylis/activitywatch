@@ -50,4 +50,22 @@ describe('legacy route inventory', () => {
     expect(legacyBuilder.redirectTo).toBe('/category-builder');
     expect(resolveLegacyRoute('/home/').kind).toBe('home');
   });
+
+  test('redirects an activity parent to its view while keeping explicit views and implemented fixture routes', () => {
+    expect(resolveLegacyRoute('/activity/fixture-host/day/2024-11-04').redirectTo).toBe(
+      '/activity/fixture-host/day/2024-11-04/view',
+    );
+    expect(
+      resolveLegacyRoute('/activity/fixture-host/day/2024-11-04/view/summary').redirectTo,
+    ).toBeUndefined();
+    for (const path of [
+      '/timeline',
+      '/search',
+      '/report',
+      '/work-report',
+      '/buckets/fixture-window',
+    ]) {
+      expect(resolveLegacyRoute(path).implemented).toBe(true);
+    }
+  });
 });

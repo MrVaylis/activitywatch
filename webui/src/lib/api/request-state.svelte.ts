@@ -1,3 +1,5 @@
+import { untrack } from 'svelte';
+
 export type RequestStatus = 'idle' | 'loading' | 'success' | 'error';
 
 function isAbortError(error: unknown): boolean {
@@ -16,6 +18,7 @@ export class RequestState<T> {
     const generation = ++this.generation;
     const controller = new AbortController();
     this.controller = controller;
+    this.data = null;
     this.status = 'loading';
     this.error = null;
 
@@ -41,6 +44,6 @@ export class RequestState<T> {
     this.generation += 1;
     this.controller?.abort();
     this.controller = null;
-    this.status = this.data === null ? 'idle' : 'success';
+    this.status = untrack(() => (this.data === null ? 'idle' : 'success'));
   }
 }

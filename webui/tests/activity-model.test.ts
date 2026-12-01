@@ -1,0 +1,132 @@
+import { describe, expect, test } from 'bun:test';
+import { ActivityWatchApiClient } from '../src/lib/api/client';
+import { FixtureTransport } from '../src/lib/api/fixture-transport';
+import { fixtureBuckets, fixtureEventsByBucket } from '../src/lib/api/fixtures';
+import { loadDataset } from '../src/lib/activity/dataset';
+import {
+  aggregateRows,
+  bucketExport,
+  categoryName,
+  clipEvent,
+  csv,
+  customRange,
+  eventCsv,
+  eventRows,
+  periodRange,
+  selectRows,
+  shiftPeriod,
+} from '../src/lib/activity/model';
+
+const day = periodRange('day', '2024-11-04');
+const rows = eventRows(fixtureBuckets, fixtureEventsByBucket, day);
+
+describe('M6 fixture activity model', () => {
+  test('UTC day, Monday week, month, year and all-time ranges are deterministic', () => {
+    expect(day).toEqual({ start: '2024-11-04T00:00:00.000Z', end: '2024-11-05T00:00:00.000Z' });
+    expect(periodRange('week', '2024-11-10')).toEqual({
+      start: '2024-11-04T00:00:00.000Z',
+      end: '2024-11-11T00:00:00.000Z',
+    });
+    expect(periodRange('month', '2024-12-31').end).toBe('2025-01-01T00:00:00.000Z');
+    expect(periodRange('year', '2024-02-29').end).toBe('2025-01-01T00:00:00.000Z');
+    expect(periodRange('alltime', '2024-11-04')).toEqual({});
+    expect(shiftPeriod('month', '2024-12-31', 1)).toBe('2025-01-01');
+    expect(shiftPeriod('week', '2024-11-04', -1)).toBe('2024-11-03');
+  });
+
+  test('rejects invalid dates, reversed custom ranges and unknown periods', () => {
+    expect(() => periodRange('day', '2024-02-30')).toThrow();
+    expect(() => periodRange('unknown', '2024-11-04')).toThrow();
+    expect(() => customRange('2024-11-05', '2024-11-04')).toThrow();
+    expect(customRange('2024-11-04', '2024-11-05').end).toBe('2024-11-06T00:00:00.000Z');
+  });
+
+  test('clips overlapping intervals and keeps zero-duration events on the left boundary only', () => {
+    const event = { timestamp: '2024-11-04T09:00:00Z', duration: 3600, data: {} };
+    const range = { start: '2024-11-04T09:30:00Z', end: '2024-11-04T10:00:00Z' };
+    expect(clipEvent(event, range)).toEqual([Date.parse(range.start), Date.parse(range.end)]);
+    expect(clipEvent({ ...event, timestamp: range.end }, range)).toBeNull();
+    expect(clipEvent({ ...event, timestamp: range.start, duration: 0 }, range)).toEqual([
+      Date.parse(range.start),
+      Date.parse(range.start),
+    ]);
+    expect(clipEvent({ ...event, timestamp: range.end, duration: 0 }, range)).toBeNull();
+  });
+
+  test('host, app, category and AFK selections share exact group totals', () => {
+    const filtered = selectRows(rows, { host: 'fixture-host', windowsOnly: true });
+    expect(filtered.reduce((sum, row) => sum + row.duration, 0)).toBe(9000);
+    const active = selectRows(rows, { host: 'fixture-host', windowsOnly: true, excludeAfk: true });
+    expect(active.reduce((sum, row) => sum + row.duration, 0)).toBe(8400);
+    expect(aggregateRows(active, categoryName)).toEqual([
+      { name: 'Development', duration: 5400, count: 2 },
+      { name: 'Research', duration: 3000, count: 3 },
+    ]);
+    expect(
+      selectRows(rows, { host: 'fixture-b', windowsOnly: true, excludeAfk: true })[0].duration,
+    ).toBe(1800);
+    expect(selectRows(rows, { host: 'fixture-empty' })).toEqual([]);
+    expect(
+      selectRows(rows, { client: 'aw-watcher-web', search: 'тест', regex: true }),
+    ).toHaveLength(1);
+    expect(
+      selectRows(rows, { windowsOnly: true, category: 'Research', minDuration: 1800 }),
+    ).toHaveLength(2);
+    expect(() => selectRows(rows, { search: '[', regex: true })).toThrow();
+    expect(() => selectRows(rows, { minDuration: -1 })).toThrow();
+  });
+
+  test('export preserves UTF-8/quotes, exact selection and bucket ownership', () => {
+    expect(csv([['Тест, "reference"', 'a\nb']])).toBe('"Тест, ""reference""","a\nb"\r\n');
+    expect(csv([['=1+1', '  @synthetic', '\ttext', -2]])).toBe(
+      '"\'=1+1","\'  @synthetic","\'\ttext","-2"\r\n',
+    );
+    const browser = rows.filter((row) => row.bucket.id === 'fixture-web');
+    expect(eventCsv(browser)).toContain('fixture-web');
+    expect(eventCsv(browser)).toContain('Тест');
+    expect(eventCsv(browser)).not.toContain('fixture-window');
+    const exported = bucketExport(fixtureBuckets, fixtureEventsByBucket);
+    expect(exported.buckets['fixture-afk'].events).toHaveLength(2);
+    expect(exported.buckets['fixture-empty'].events).toEqual([]);
+    expect(exported.buckets['fixture-window'].events[0]).not.toHaveProperty('id');
+    expect(exported.buckets['fixture-web'].events[0].data.title).toBe('Тест, "reference"');
+  });
+});
+
+describe('M6 fixture transport and dataset', () => {
+  test('isolates bucket events, counts and writes; invalid batch has no partial effect', async () => {
+    const client = new ActivityWatchApiClient(new FixtureTransport());
+    const signal = new AbortController().signal;
+    const data = await loadDataset(client, {}, signal);
+    expect(data.events['fixture-window']).toHaveLength(4);
+    expect(data.events['fixture-afk']).toHaveLength(2);
+    expect(data.events['fixture-empty']).toEqual([]);
+    expect(data.buckets['fixture-web'].data.event_count).toBe(1);
+    const event = { timestamp: '2024-11-05T00:00:00Z', duration: 1, data: { app: 'synthetic' } };
+    await client.insertEvents('fixture-empty', [event]);
+    expect(await client.getEvents('fixture-empty')).toHaveLength(1);
+    expect(await client.getEvents('fixture-window')).toHaveLength(4);
+    await expect(
+      client.insertEvents('fixture-empty', [event, { ...event, duration: -1 }]),
+    ).rejects.toThrow();
+    expect(await client.getEvents('fixture-empty')).toHaveLength(1);
+    await expect(loadDataset(client, {}, signal, 'missing')).rejects.toThrow('Источник не найден');
+    await expect(client.getEvents('__proto__')).rejects.toThrow();
+  });
+
+  test('range overlap and query totals follow real fixture selection, not constants', async () => {
+    const client = new ActivityWatchApiClient(new FixtureTransport());
+    const range = { start: '2024-11-04T09:30:00Z', end: '2024-11-04T10:00:00Z' };
+    const data = await loadDataset(client, range, new AbortController().signal, 'fixture-window');
+    expect(data.events['fixture-window']).toHaveLength(1);
+    expect(eventRows(data.buckets, data.events, range)[0].duration).toBe(1800);
+    const [result, empty] = await client.query({
+      query: 'fixture:activity',
+      timeperiods: [`${range.start}/${range.end}`, '2024-11-05T00:00:00Z/2024-11-06T00:00:00Z'],
+      options: { host: 'fixture-host' },
+    });
+    expect(result.duration).toBe(1800);
+    expect(empty.duration).toBe(0);
+    await expect(client.query({ query: 'arbitrary-dsl', timeperiods: ['day'] })).rejects.toThrow();
+  });
+});

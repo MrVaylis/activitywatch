@@ -39,6 +39,25 @@ export const fixtureBuckets: Record<string, BucketMetadata> = {
     data: { source: 'fixture', domain: 'example.invalid' },
     last_updated: '2024-11-04T12:00:00Z',
   },
+  'fixture-window-b': {
+    id: 'fixture-window-b',
+    type: 'currentwindow',
+    client: 'aw-watcher-window',
+    hostname: 'fixture-b',
+    created: '2024-11-04T08:00:00Z',
+    name: 'Synthetic second device',
+    data: { source: 'fixture', privacy: 'synthetic' },
+    last_updated: '2024-11-04T12:00:00Z',
+  },
+  'fixture-empty': {
+    id: 'fixture-empty',
+    type: 'currentwindow',
+    client: 'aw-watcher-window',
+    hostname: 'fixture-empty',
+    created: '2024-11-04T08:00:00Z',
+    name: 'Synthetic empty source',
+    data: { source: 'fixture', privacy: 'synthetic' },
+  },
 };
 
 export const fixtureEvents: ActivityEvent[] = [
@@ -73,4 +92,33 @@ export const fixtureSettings: SettingsMap = {
   landingpage: '/home',
   devmode: false,
   fixture: true,
+};
+
+export const fixtureEventsByBucket: Record<string, ActivityEvent[]> = {
+  'fixture-window': fixtureEvents,
+  'fixture-afk': [
+    { id: 1, timestamp: '2024-11-04T10:15:00Z', duration: 600, data: { status: 'afk' } },
+    { id: 2, timestamp: '2024-11-04T10:25:00Z', duration: 2100, data: { status: 'not-afk' } },
+  ],
+  'fixture-web': [
+    {
+      id: 1,
+      timestamp: '2024-11-04T10:00:00Z',
+      duration: 1800,
+      data: {
+        url: 'https://docs.example.invalid/',
+        title: 'Тест, "reference"',
+        category: 'Research',
+      },
+    },
+  ],
+  'fixture-window-b': [
+    {
+      id: 1,
+      timestamp: '2024-11-04T09:30:00Z',
+      duration: 1800,
+      data: { app: 'Editor B', title: 'fixture-b.ts', category: 'Development' },
+    },
+  ],
+  'fixture-empty': [],
 };

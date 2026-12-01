@@ -71,7 +71,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
     const parent = viewIndex >= 0 ? rest.slice(0, viewIndex) : rest;
     const viewId = viewIndex >= 0 ? rest[viewIndex + 1] : undefined;
     const [host, periodLength, date] = parent;
-    return route(
+    const activity = route(
       'activity',
       'Активность',
       'Временной диапазон, события и параметры представления',
@@ -83,6 +83,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
         ...(viewId ? { viewId } : {}),
       },
     );
+    return viewIndex < 0 ? { ...activity, redirectTo: `${normalizedPath}/view` } : activity;
   }
   if (first === 'buckets' && !second) {
     return route('buckets', 'Buckets', 'Источники событий и их метаданные', true);
@@ -104,7 +105,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
     });
   }
   if (normalizedPath === '/report')
-    return route('report', 'Отчёты', 'Сохранённые и периодические отчёты');
+    return route('report', 'Отчёты', 'Сводка и экспорт синтетической активности', true);
   if (normalizedPath === '/query')
     return route('query', 'Query explorer', 'Исследование Query DSL');
   if (normalizedPath === '/alerts')
@@ -137,14 +138,14 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
   if (normalizedPath === '/stopwatch')
     return route('stopwatch', 'Секундомер', 'История и текущие интервалы секундомера');
   if (normalizedPath === '/work-report')
-    return route('work-report', 'Рабочий отчёт', 'Сводка времени по категориям');
+    return route('work-report', 'Рабочий отчёт', 'Сводка времени по категориям', true);
   if (normalizedPath === '/billing')
     return route('billing', 'Billing', 'Расчёт стоимости по заданным ставкам');
   if (normalizedPath === '/analysis/activity') {
     return route('analysis', 'Анализ активности', 'Локальный анализ агрегированных данных');
   }
   if (normalizedPath === '/search')
-    return route('search', 'Поиск', 'Поиск по событиям и источникам');
+    return route('search', 'Поиск', 'Поиск по событиям и источникам', true);
   if (normalizedPath === '/graph')
     return route('graph', 'Граф', 'Связи между категориями и событиями');
   if (normalizedPath === '/dev')
