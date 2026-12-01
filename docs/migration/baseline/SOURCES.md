@@ -2,6 +2,8 @@
 
 Снимок снят 2026-11-29 до начала реализации M0. Основной checkout — `master`, `3b9553f5439e24741ba4264cf2ee7fb32b330fad`, поверх `5a71603`. `git status --short` и staged diff пусты на старте; `git submodule status --recursive` показывает 18 экземпляров без признаков расхождения с gitlink. Все перечисленные репозитории проверены также через `git -C <path> rev-parse HEAD`, `branch --show-current` и `status --short --untracked-files=no`. История документации входит в снимок, код модулей совпадает с `5a71603`.
 
+Статус M0.1 — **PARTIAL**. Исторический список gitlinks проверяется по Git-объектам. Подтверждение лицензионных notices `aw-watcher-input` и утверждение способа импорта истории остаются открытыми.
+
 ## Уникальные репозитории
 
 Все origin находятся у `MrVaylis` на GitHub. Имена репозиториев совпадают с именем каталога, кроме `aw-notify` → `aw-notify-rs`; вложенные `media` и `aw-webui` используют одноимённые форки. Ветвь `master`, кроме `awatcher` (`main`). Факт публикации зафиксированного SHA проверяется отдельно перед push.
@@ -19,15 +21,29 @@
 | `aw-server-rust` | `8a9ae4d3b206d58fbead1808a9fa613c764b05a8` | `LICENSE` | `Cargo.toml`, `Cargo.lock` |
 | `aw-tauri` | `c67e23f1817f0bf7880dad4f7dcf58694933c3e3` | `LICENSE.txt` | `package.json`, `package-lock.json`; вложенные Rust manifest проверяются в M1 |
 | `aw-watcher-afk` | `e1adf55eeb33aedf423bfdbeeb4130972532dc4a` | `LICENSE.txt` | `pyproject.toml`, `poetry.lock` |
-| `aw-watcher-input` | `bd3b0a693bb5841196897a23c4c2b525e38ba969` | `pyproject.toml` (`MPL-2.0`); отдельный LICENSE отсутствует | `pyproject.toml`, `poetry.lock` |
+| `aw-watcher-input` | `bd3b0a693bb5841196897a23c4c2b525e38ba969` | `MPL-2.0` в Python и npm манифестах. Комплект notices открыт | `pyproject.toml`, `poetry.lock`, `visualization/package.json`, `visualization/package-lock.json` |
 | `aw-watcher-window` | `b14928cc944a36414b94df9b06a59b19e3c0e0b4` | `LICENSE.txt` | `pyproject.toml`, `poetry.lock` |
 | `awatcher` | `6e3aeee8fe0cfbc870cc41bca0c357339f63e864` | `LICENSE` | `Cargo.toml`, `Cargo.lock` |
 
-Файлы лицензий в остальных 13 корнях имеют заголовок Mozilla Public License Version 2.0. Необходимо сохранить файлы лицензий и notices исходников, attribution медиа и third-party notices при переносе; недостающий LICENSE в input и полный dependency/license audit остаются открытыми до консолидации. Перечень выше фиксирует root manifests, а не полный транзитивный SBOM.
+Файлы лицензий в остальных 13 корнях имеют заголовок Mozilla Public License Version 2.0. При переносе необходимо сохранить файлы лицензий, notices исходников, attribution медиа и third-party notices. Таблица фиксирует исходные манифесты и lock-файлы. Полный dependency/license audit и транзитивный SBOM остаются открытыми.
 
 ## Повторные экземпляры
 
-Канонический путь Web UI `aw-server/aw-webui` имеет тот же SHA, что `aw-server-rust/aw-webui` и `aw-tauri/aw-webui`. Канонический `aw-qt/media` совпадает с `aw-server/aw-webui/media`, `aw-server-rust/aw-webui/media`, `aw-tauri/aw-webui/media`. 13 уникальных подрепозиториев + 5 повторных экземпляров = 18 gitlinks; 14 уникальных репозиториев с корнем. Текущий сборочный граф остаётся неизменным до M1.
+| Повторный путь | Канонический путь с тем же SHA |
+|---|---|
+| `aw-server/aw-webui/media` | `aw-qt/media` |
+| `aw-server-rust/aw-webui` | `aw-server/aw-webui` |
+| `aw-server-rust/aw-webui/media` | `aw-qt/media` |
+| `aw-tauri/aw-webui` | `aw-server/aw-webui` |
+| `aw-tauri/aw-webui/media` | `aw-qt/media` |
+
+13 уникальных подрепозиториев и 5 повторных экземпляров дают 18 gitlinks. С корнем получается 14 уникальных репозиториев.
+
+## Лицензионное свидетельство aw-watcher-input
+
+- Закреплённая ревизия `bd3b0a693bb5841196897a23c4c2b525e38ba969` содержит две явные декларации `MPL-2.0`. Python-декларация появилась в первом коммите `a08e2e6e63cba72a4d6cc1a3dcbdde29b379696e`. npm-декларация добавлена вместе с визуализацией в `810c4b3b5057d484bd173403441168325a347b22`. [Python-манифест](https://github.com/MrVaylis/aw-watcher-input/blob/bd3b0a693bb5841196897a23c4c2b525e38ba969/pyproject.toml), [npm-манифест](https://github.com/MrVaylis/aw-watcher-input/blob/bd3b0a693bb5841196897a23c4c2b525e38ba969/visualization/package.json).
+- Полный список путей `git ls-tree -r --name-only` для закреплённой ревизии и `git log` по её истории не выявили файлов `LICENSE`, `LICENCE`, `COPYING`, `NOTICE` или `COPYRIGHT`. Поиск MPL-2.0 в отслеживаемых текстовых файлах нашёл две декларации пакетов и копию npm-декларации в `visualization/package-lock.json`. Заголовки MPL в исходниках не найдены. Upstream `master` на `58c440321c228bb5c62b27cd8e87adb603df651d` является предком pin и тоже не содержит отдельного файла лицензии в корне. [Upstream-дерево](https://github.com/ActivityWatch/aw-watcher-input/tree/58c440321c228bb5c62b27cd8e87adb603df651d).
+- Итог инвентаризации: **MPL-2.0 декларирована, notices не подтверждены**. До переноса или поставки нужно получить подтверждение применимости MPL-2.0 к перенесённым файлам, зафиксировать источник текста лицензии и подготовить notices для собственных и сторонних файлов. Утверждение комплекта остаётся за владельцем. Условия распространения исходников и сохранения notices описаны в разделах 3.1 и 3.4 MPL-2.0. [Текст MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/), [пояснения Mozilla](https://www.mozilla.org/en-US/MPL/2.0/FAQ/).
 
 ## Инструменты
 
@@ -47,4 +63,12 @@ Legacy pins и реально доступные инструменты разл
 
 Команды (exit 0 на исходном checkout): `git status --short`, `git diff --stat`, `git diff --cached --stat`, `git submodule status --recursive`, `git -C <path> rev-parse HEAD`, `git -C <path> branch --show-current`, `git -C <path> remote get-url origin`, `git -C <path> ls-files`, `git -C <path> status --short --untracked-files=no`.
 
-Предлагаемый ADR для M1: оставить старые форки доступными по точным SHA и включать в новый workspace только исходники с явным происхождением, лицензией и commit reference. До выбора способа импорта истории и подтверждения лицензий запрещено заменять gitlinks на необратимо переписанную историю. Сам ADR консолидации пока открыт.
+Для повторной проверки из корня проекта в checkout с уже инициализированными рекурсивными submodules и локально доступными историческими коммитами:
+
+```powershell
+python -X utf8 -B scripts/migration/check_source_inventory.py
+```
+
+Скрипт берёт корневую ревизию из строки `.` таблицы, рекурсивно читает `git ls-tree` в каждом закреплённом коммите и сверяет все пути и SHA с обеими таблицами. Расхождение в пути или SHA, неинициализированный submodule и отсутствующий объект приводят к ненулевому коду выхода. Сеть и сборка для проверки не нужны. Проверка охватывает локальные исторические gitlinks и доступность их деревьев. Доступность форков из чистого клона, зависимости, лицензии и notices проверяются отдельно.
+
+Действующий способ сохранить историю — держать исходные форки и их gitlinks с полными SHA. Для будущего переноса [ADR-001](../ADR-001.md#сохранение-истории-при-переносе) описывает кандидат на импорт с сохранением исходных коммитов и условия его утверждения.
