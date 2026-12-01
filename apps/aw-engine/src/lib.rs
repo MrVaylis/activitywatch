@@ -154,8 +154,30 @@ pub fn open_read_only_datastore(path: String) -> io::Result<Datastore> {
         ));
     }
 
-    Datastore::open_read_only(path.to_string_lossy().into_owned())
-        .map_err(|error| io::Error::other(format!("read-only datastore open failed: {error:?}")))
+    // The immutable SQLite reader ignores WAL frames and rollback journals.
+    // Require a checkpointed, quiescent copy instead of serving stale history.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match std::fs::symlink_metadata(PathBuf::from(sidecar)) {
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData,
+                "read-only datastore requires a quiescent checkpointed snapshot without SQLite sidecars")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    let datastore = Datastore::open_read_only(path.to_string_lossy().into_owned())
+        .map_err(|error| io::Error::other(format!("read-only datastore open failed: {error:?}")))?;
+    // Opening the datastore starts an asynchronous worker. Verify readiness
+    // before advertising a working engine to callers.
+    if datastore.get_buckets().is_err() {
+        datastore.close();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "read-only datastore failed to initialize",
+        ));
+    }
+    Ok(datastore)
 }
 
 /// Router v1 не монтирует legacy API и не имеет SPA/static fallback.
@@ -1132,15 +1154,33 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[test]
+    fn read_only_open_refuses_sqlite_sidecars_without_mutating_them() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("snapshot.sqlite");
+        create_quiescent_fixture(&path, "synthetic");
+        let original = std::fs::read(&path).unwrap();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let sidecar = PathBuf::from(sidecar);
+            std::fs::write(&sidecar, b"synthetic sidecar").unwrap();
+            let error = open_read_only_datastore(path.to_string_lossy().into_owned()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(std::fs::read(&sidecar).unwrap(), b"synthetic sidecar");
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            std::fs::remove_file(sidecar).unwrap();
+        }
+        open_read_only_datastore(path.to_string_lossy().into_owned())
+            .unwrap()
+            .close();
+    }
+
     #[tokio::test]
     async fn existing_database_is_served_read_only_without_migration_or_writes() {
         let path = temporary_database_path("read-only");
         let path_string = path.to_string_lossy().into_owned();
-        let writer = Datastore::new(path_string.clone(), false);
-        writer
-            .create_bucket(&test_bucket("existing.synthetic"))
-            .expect("create isolated test fixture");
-        writer.close();
+        create_quiescent_fixture(&path, "existing.synthetic");
 
         let original_bytes = std::fs::read(&path).expect("read fixture database");
         let datastore = open_read_only_datastore(path_string).expect("open existing DB read-only");
@@ -1165,5 +1205,13 @@ mod tests {
         let final_bytes = std::fs::read(&path).expect("read fixture database after requests");
         assert_eq!(original_bytes, final_bytes);
         remove_temporary_database(&path);
+    }
+
+    fn create_quiescent_fixture(path: &Path, id: &str) {
+        // Прямое создание fixture не запускает фоновый quick_check,
+        // который мог бы создавать sidecars после закрытия writer.
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut datastore = aw_datastore::DatastoreInstance::new(&conn, true).unwrap();
+        datastore.create_bucket(&conn, test_bucket(id)).unwrap();
     }
 }

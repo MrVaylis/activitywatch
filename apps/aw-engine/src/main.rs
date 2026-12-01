@@ -12,6 +12,12 @@ use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    if env::var_os("AW_DB_PASSWORD").is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "AW_DB_PASSWORD requires SQLCipher support, which this aw-engine slice does not provide",
+        ).into());
+    }
     let port = env::var("AW_ENGINE_PORT")
         .unwrap_or_else(|_| "5600".to_owned())
         .parse::<u16>()?;

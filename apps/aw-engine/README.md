@@ -10,7 +10,12 @@ in-memory datastore и ответы указывают `mode: "synthetic"`.
 открывает существующий файл через `mode=ro&immutable=1`, проверяет поддерживаемую
 версию и не создаёт файл, WAL/SHM или миграции. Неподтверждённые версии БД
 отклоняются при старте. Из-за `immutable=1` незаписанные в основной файл WAL
-frames не видны до checkpoint.
+frames не видны до checkpoint. Поэтому engine отклоняет файл с любым из
+sidecars `-wal`, `-shm`, `-journal` и проверяет готовность worker до начала
+обслуживания. Предоставляйте остановленную checkpointed копию и исключите
+параллельные writers: отсутствие sidecars само по себе этого не доказывает.
+SQLCipher в текущем slice не реализован; наличие `AW_DB_PASSWORD` вызывает
+ошибку при старте без вывода значения и без fallback на synthetic/plaintext.
 
 ## Endpoints
 
