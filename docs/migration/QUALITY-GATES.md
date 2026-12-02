@@ -61,7 +61,7 @@ M0 фиксирует точные частоты, concurrency, наборы и 
 | Gate | Обязательные проверки | Evidence при реализации |
 |---|---|---|
 | G0 | инвентарь, fixtures, baseline, известные расхождения | manifest + hashes + CSV + golden outputs |
-| G1 | dependency graph, paths, config precedence, licence, CI portability | `cargo metadata --locked`, path tests, source audit |
+| G1 | dependency graph, paths, config precedence, licence, platform portability | `cargo metadata --locked`, path tests, source audit |
 | G2 | unit/property, parity, полное profile state migration, encrypted/plaintext upgrade/backup/restore, wrong/missing key, ownership, fault injection каждой мутации, concurrency | Rust tests, `PRAGMA integrity_check`, full state manifest/semantic hash, crash log |
 | G3 | HTTP route/method/status/error parity, CORS/Origin, malformed/overload/retry, static routing | contract suite + fixture traces, HTTP matrix |
 | G4 | AFK/window/input aggregate, permissions/opt-in, privacy, sleep/resume, OS session, delivery | synthetic replay + добровольный platform smoke |
@@ -71,7 +71,7 @@ M0 фиксирует точные частоты, concurrency, наборы и 
 | G8 | точный native-only package, architecture/ABI, installer/uninstaller/upgrade/rollback after writes, SQLCipher, cutover/fail-forward rehearsal, RPO/RTO, signed manifest, 72h, load/security | artifact hashes/signature, SBOM, full profile manifest, installer logs, soak CSV, independent review |
 | G9 | actual install of same candidate artifact hash and owner acceptance, recovery preparedness | installed version/hash, anonymized smoke evidence, signed-off checklist |
 
-Команды-предложения для будущей реализации (точные имена scripts/targets фиксировать в M1): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` с ограничением jobs/test threads, `bun install --frozen-lockfile`, `bun run check`, `bun run test`, `bun run build`, Playwright с ограниченными workers и CI-отчётами; текущие `scripts/tests/query_parity/` и packaging tests запускать в отдельном тестовом окружении. Команды здесь описывают будущий workflow; они не запускались для этого документа. OS-specific features проверяются по соответствующим платформам, а не безусловным all-features на одной ОС.
+Команды-предложения для будущей реализации (точные имена scripts/targets фиксировать в M1): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` с ограничением jobs/test threads, `bun install --frozen-lockfile`, `bun run check`, `bun run test`, `bun run build`, Playwright с ограниченными workers и сохранением отчётов; текущие `scripts/tests/query_parity/` и packaging tests запускать в отдельном тестовом окружении. Сборка и проверки, требующие сборки, выполняются вручную на `trust-test` по [BUILD.md](BUILD.md). Команды не запускались для этого документа. OS-specific features проверяются по соответствующим платформам, а не безусловным all-features на одной ОС.
 
 ## Q5. Severity и решение о выпуске
 

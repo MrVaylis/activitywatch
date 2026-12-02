@@ -73,7 +73,7 @@ def prepare(destination):
             raise ValueError(f'Исторический gitlink изменён: {name}')
         checkout = ROOT / name
         # В рабочем checkout сохраняем существующую ветку и index. Init нужен только
-        # для пустых gitlinks одноразового CI checkout.
+        # для пустых gitlinks одноразового сборочного checkout.
         if not (checkout / '.git').exists():
             subprocess.run(['git', 'submodule', 'update', '--init', '--depth', '1', '--', name], cwd=ROOT, check=True, timeout=120)
         if subprocess.run(['git', 'cat-file', '-e', f'{pin}^{{commit}}'], cwd=checkout, capture_output=True).returncode:

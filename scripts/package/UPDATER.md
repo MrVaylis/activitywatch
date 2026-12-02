@@ -1,6 +1,6 @@
 # Tauri release configuration
 
-`release.yml` runs `configure_tauri_release.py` before compiling aw-tauri.
+Before manually compiling aw-tauri on `trust-test`, run `configure_tauri_release.py` in the isolated build checkout.
 It writes the release version to `aw-tauri/src-tauri/tauri.conf.json`, which
 Tauri embeds as its package version. `generate_latest_json.py` uses the same
 `tauri_version()` conversion for the manifest: `v0.14.0b5` becomes
@@ -14,19 +14,22 @@ Research builds use only:
 https://raw.githubusercontent.com/ActivityWatch/activitywatch/research-updates/latest-research.json
 ```
 
-Configure these repository settings before a research tag or manual build:
+For a publishable Research Edition build, provide these environment variables
+from the authorized research-only key material in the build environment:
 
-| Setting | Purpose |
+| Environment variable | Purpose |
 | --- | --- |
-| Variable `TAURI_UPDATER_PUBLIC_KEY_RESEARCH` | Base64-encoded minisign public-key file emitted by Tauri's signer |
-| Secret `TAURI_SIGNING_PRIVATE_KEY_RESEARCH` | Research-only signing key in Tauri's expected format |
-| Secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RESEARCH` | Password for that key (empty for an unencrypted key) |
+| `TAURI_UPDATER_PUBLIC_KEY_RESEARCH` | Base64-encoded minisign public-key file emitted by Tauri's signer |
+| `TAURI_SIGNING_PRIVATE_KEY` | Research-only signing key in Tauri's expected format |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for that key (empty for an unencrypted key) |
 
-The workflow selects secret **names** by edition. A missing research secret
-never falls back to a standard secret. The configurator rejects a research
+Supply only the edition-specific key in a clean build environment; never fall
+back to the standard key. Run `python3 scripts/package/configure_tauri_release.py
+--config aw-tauri/src-tauri/tauri.conf.json --version "$AW_VERSION" --research
+--require-signing-key` before a publishable Research build. The configurator rejects a research
 public key containing the standard key material, even if its comment or key
-ID differs. Research tag/manual builds fail if either key is missing.
-Secretless research PR smoke builds clear both updater endpoints and the
+ID differs. With `--require-signing-key`, the configurator fails if either key is missing.
+Secretless research smoke builds clear both updater endpoints and the
 public key. They cannot consume the standard channel.
 
 `aw-tauri/Makefile` enables `bundle.createUpdaterArtifacts` by passing a
@@ -56,9 +59,10 @@ or change any already installed client. Before offering an update:
   embedded the standard endpoint/key **before publishing a valid standard
   stable manifest**. A future configuration cannot repair an installed app.
 
-The pipeline creates a draft versioned release. Its `latest-research.json`
-asset is distinct from the live branch feed; uploading the asset does not
-advance that feed. Do not publish the draft until these gates are satisfied.
+Release creation and publication are separate, explicitly authorized manual
+operations. The versioned `latest-research.json` asset is distinct from the live
+branch feed; uploading the asset does not advance that feed. Do not publish
+until these gates are satisfied.
 
 ## Focused checks
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Patch aw-watcher-window/config.py with Research Edition browser categories.
 
-Run as part of the CI build for research edition:
+Run during manual preparation of a Research Edition build:
     python3 scripts/patch_research_edition_config.py <path/to/config.py>
 
 CATEGORY_MAP — browser URL/title substring matching:

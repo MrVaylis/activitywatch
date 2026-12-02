@@ -76,6 +76,14 @@ else
 	targetdir := release
 endif
 
+# Tauri embeds the complete bundle identity, including the research suffix.
+# This applies to manually invoked builds on every host.
+ifeq ($(TAURI_BUILD),true)
+ifeq ($(AW_VERSION),)
+	AW_VERSION := $(shell scripts/package/getversion.sh)
+endif
+	export AW_VERSION
+else
 # Windows: the Rust build scripts (aw-server-rust, aw-notify) embed AW_VERSION
 # as the PE ProductVersion, so every bundled executable reports the same release
 # version as the Python ones (scripts/package/windows-version-info.py) and the
@@ -85,6 +93,7 @@ ifeq ($(AW_VERSION),)
 	AW_VERSION := $(patsubst %-research,%,$(shell scripts/package/getversion.sh --strip-v))
 endif
 	export AW_VERSION
+endif
 endif
 
 # The `build` target

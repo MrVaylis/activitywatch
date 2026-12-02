@@ -372,47 +372,18 @@ def windows_installer_names(tmp_path: Path, request):
     return target, outputs[0] + ".exe", final
 
 
-def test_windows_installer_producer_matches_packaging_and_release(windows_installer_names):
-    target, produced, final = windows_installer_names
+def test_windows_installer_producer_matches_packaging(windows_installer_names):
+    _, produced, final = windows_installer_names
     collector = (_repo_root() / "scripts/package/collect-setup.sh").read_text()
     inputs = re.findall(r"^\s*setup_src=\(([^)\n]+)\)$", collector, re.MULTILINE)
     assert len(inputs) == 1, "expected one executable setup_src assignment"
     assert fnmatch.fnmatchcase(f"dist/{produced}", inputs[0].strip())
 
-    workflow = (_repo_root() / ".github/workflows/release.yml").read_text()
-    jobs = dict(re.findall(
-        r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.MULTILINE | re.DOTALL
-    ))
-    upload = re.search(
-        r"^      - name: Upload packages\n(.*?)(?=^      - |\Z)",
-        jobs[f"build-{target}"], re.MULTILINE | re.DOTALL,
-    )
-    assert upload, f"missing {target} package upload step"
-    assert "uses: actions/upload-artifact@" in upload[1]
-    path = re.search(r"^          path: (.+)$", upload[1], re.MULTILINE)
-    assert path, f"missing {target} package upload path"
-    globs = (
-        re.findall(r"^            (\S+)$", upload[1], re.MULTILINE)
-        if path[1] == "|" else [path[1]]
-    )
-    assert globs and any(fnmatch.fnmatchcase(f"dist/{final}", glob) for glob in globs)
-    release = re.search(
-        r"^      - name: Release\n(.*?)(?=^      - |\Z)",
-        jobs["release"], re.MULTILINE | re.DOTALL,
-    )
-    assert release and "uses: softprops/action-gh-release@" in release[1]
-    files = re.search(
-        r"^          files: \|\n((?:^            \S.*\n)+)", release[1], re.MULTILINE
-    )
-    assert files, "missing release action's asset files block"
-    release_globs = [line.strip() for line in files[1].splitlines()]
-    assert release_globs and any(
-        fnmatch.fnmatchcase(f"dist/builds-windows/{final}", glob) for glob in release_globs
-    )
+    assert final.endswith("-setup.exe")
 
 
 @pytest.mark.skipif(
-    sys.platform != "linux", reason="Bash fixture runs in the Ubuntu packaging smoke job"
+    sys.platform != "linux", reason="requires a Linux Bash environment"
 )
 def test_windows_setup_collection(tmp_path: Path, windows_installer_names):
     _, produced, final = windows_installer_names
@@ -433,7 +404,7 @@ def test_windows_setup_collection(tmp_path: Path, windows_installer_names):
 
 
 @pytest.mark.skipif(
-    sys.platform != "linux", reason="Bash fixture runs in the Ubuntu packaging smoke job"
+    sys.platform != "linux", reason="requires a Linux Bash environment"
 )
 @pytest.mark.parametrize("case", ["missing", "multiple", "directory"])
 def test_windows_setup_collection_refuses_invalid_inputs(tmp_path: Path, case: str):

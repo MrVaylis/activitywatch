@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Patch aw-server-rust's export endpoints for the Research Edition build.
 
-Run as part of the CI build for research edition:
+Run during manual preparation of a Research Edition build:
 
     python3 scripts/patch_research_edition_export.py [repo-root]
 

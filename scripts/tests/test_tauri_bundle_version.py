@@ -3,48 +3,32 @@
 import os
 from pathlib import Path
 import subprocess
+import shutil
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.skipif(shutil.which("make") is None or shutil.which("bash") is None,
+                    reason="requires GNU make and Bash")
 @pytest.mark.parametrize("version", ["v0.14.2", "v0.14.0b5", "v0.14.0b5-research"])
-def test_tauri_build_receives_original_bundle_version(tmp_path, version):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
-    jobs = [
-        job
-        for job in workflow["jobs"].values()
-        if job.get("env", {}).get("TAURI_BUILD") is True
-    ]
-    assert len(jobs) == 1
-    steps = jobs[0]["steps"]
-    determine = next(
-        step for step in steps if step.get("name") == "Determine and output version"
-    )
-    build = next(step for step in steps if step.get("name") == "Build")
-    assert steps.index(determine) < steps.index(build)
+@pytest.mark.parametrize("platform", ["Linux", "Darwin", "MINGW64_NT-10.0"])
+def test_tauri_build_receives_original_bundle_version(tmp_path, version, platform):
+    shutil.copyfile(ROOT / "Makefile", tmp_path / "Makefile")
     script = tmp_path / "scripts/package/getversion.sh"
     script.parent.mkdir(parents=True)
-    script.write_text(f"printf '%s\\n' '{version}'\n")
-    output = tmp_path / "github-env"
-    # These two expressions are diagnostic echo statements, not version inputs.
-    command = (
-        determine["run"]
-        .replace("${{ github.ref }}", "refs/tags/" + version)
-        .replace("${{ github.ref_name }}", version)
-    )
-    subprocess.run(
-        ["bash", "-e", "-c", command],
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n", encoding="utf-8")
+    script.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "AW_VERSION"}
+    # Exercise the actual Makefile's exported environment without compiling.
+    result = subprocess.run(
+        ["make", "-s", "--no-print-directory", "TAURI_BUILD=true", f"OS={platform}",
+         "--eval", 'version-probe: ; @echo "[$$AW_VERSION]"', "version-probe"],
         cwd=tmp_path,
-        env=dict(os.environ, GITHUB_ENV=str(output)),
+        env=env,
+        text=True,
+        capture_output=True,
         check=True,
     )
-    exported = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert exported["AW_VERSION"] == version
-    assert exported["VERSION_WITH_V"] == version.removesuffix("-research")
-    assert "make build" in build["with"]["command"]
-    # Job/step environment does not shadow the GITHUB_ENV input before make.
-    assert "AW_VERSION" not in jobs[0].get("env", {})
-    assert "AW_VERSION" not in build.get("env", {})
+    assert result.stdout.strip().splitlines()[-1] == f"[{version}]"

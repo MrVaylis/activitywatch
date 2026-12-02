@@ -16,6 +16,9 @@ How to Contribute
 
 ## Getting started
 
+For this fork, all builds and build-dependent validation run manually on `trust-test`.
+See [the build guide](docs/migration/BUILD.md). GitHub Actions workflows are not used.
+
 To develop on ActivityWatch you'll first want to install from source. To do so, follow [the guide in the documentation](https://activitywatch.readthedocs.io/en/latest/installing-from-source.html).
 
 You might then want to read about the [architecture](https://activitywatch.readthedocs.io/en/latest/architecture.html) and the [data model](https://activitywatch.readthedocs.io/en/latest/buckets-and-events.html).

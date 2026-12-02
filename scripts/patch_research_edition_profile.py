@@ -247,9 +247,19 @@ PORT_PATCHES_QT: List[Patch] = [
     ),
     Patch(
         "aw-qt/aw_qt/config.py",
-        "    default_port = 5666 if is_testing(profile) else 5600\n",
-        f"    default_port = 5666 if is_testing(profile) else {RESEARCH_PORT}\n",
+        "    default_port = 5666 if is_testing(profile) else 5600\n\n"
+        "    # Determine which server types are in play.",
+        f"    default_port = 5666 if is_testing(profile) else {RESEARCH_PORT}\n\n"
+        "    # Determine which server types are in play.",
         "aw-qt _read_server_port fallback",
+    ),
+    Patch(
+        "aw-qt/aw_qt/config.py",
+        "            default_port = 5666 if is_testing(profile) else 5600\n"
+        '            configured_port = int(str(config.get("port", default_port)))\n',
+        f"            default_port = 5666 if is_testing(profile) else {RESEARCH_PORT}\n"
+        '            configured_port = int(str(config.get("port", default_port)))\n',
+        "aw-qt dashboard authentication port fallback",
     ),
     Patch(
         "aw-qt/aw_qt/manager.py",

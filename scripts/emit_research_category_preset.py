@@ -254,8 +254,7 @@ def build_presets() -> list[dict]:
 
 
 def main() -> None:
-    # Compact and newline-free: this is written straight into $GITHUB_ENV,
-    # which treats a newline as the end of the value.
+    # Compact and newline-free for the AW_PRESET_CATEGORY_SETS environment value.
     print(json.dumps(build_presets(), separators=(",", ":")))
 
 

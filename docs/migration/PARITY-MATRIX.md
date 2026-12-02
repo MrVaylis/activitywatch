@@ -25,7 +25,7 @@
 | R11 | `aw-tauri` (Rust/Web) | KEEP как desktop shell; интегрировать общий UI и engine | LEGACY Rust: текущий менеджер и shell; single engine, новый UI, resource inventory и updater требуют M7/M8. |
 | R12 | `aw-webui` (Vue/TypeScript) | KEEP legacy UI как эталон и действующую оболочку; `webui/` — кандидат SvelteKit по принятому A1 | PARTIAL: route map, shell, typed API и fixture transport; 209 UI cases ещё требуют сравнения. M6. |
 | R13 | `media` | KEEP общие assets и лицензии | Инвентарь трёх вложенных Web UI и Qt фиксируется в SOURCES; единая поставка и notices M8. |
-| R14 | `activitywatch` | корневой Cargo workspace, управление gitlinks, packaging и миграция | PARTIAL: aw-config/contracts/engine, CI scaffold; целевой native-only дистрибутив и cutover остаются M8/M9. |
+| R14 | `activitywatch` | корневой Cargo workspace, управление gitlinks, packaging и миграция | PARTIAL: aw-config/contracts/engine, ручные проверки; целевой native-only дистрибутив и cutover остаются M8/M9. |
 
 ## 3. Сервер, данные и совместимость (M0–M3)
 

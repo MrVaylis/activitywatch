@@ -62,10 +62,10 @@ flowchart TD
 ### M1 — единый workspace и конфигурация
 
 - [ ] M1.1 Решить посредством ADR способ консолидации исходников с сохранением лицензий и истории. Создать root Cargo workspace, общие зависимости, lock-файл, MSRV/toolchain, reproducible release metadata. Закрепить source of truth для каждого крейта.
-- [ ] M1.2 Убрать случайные ссылки на upstream Git и дублирующие копии Web UI в активном сборочном графе. Аудит Cargo/Poetry/Bun lock, updater и CI; исключить невоспроизводимые ветки/плавающие Git refs. Не удалять старые форки до G9.
+- [ ] M1.2 Убрать случайные ссылки на upstream Git и дублирующие копии Web UI в активном сборочном графе. Аудит Cargo/Poetry/Bun lock, updater и сборочных команд; исключить невоспроизводимые ветки/плавающие Git refs. Не удалять старые форки до G9.
 - [ ] M1.3 Выделить aw-config, перенести существующие правила из STORAGE.md, обеспечить единый резолвер путей для data/log/config/cache, shared defaults и per-module overrides; явные ошибки отсутствующего тома, прав и конфликтов. Добавить versioned config schema, проверку и атомарную запись, authoritative source discovery, `AW_ALLOW_EMPTY_DATA` и ownership по физической идентичности БД. Проверить конфликт разных профилей/путей/версий и запрет silent fallback.
 - [ ] M1.4 Описать контракты моделей событий, бакетов, timestamps, heartbeat, статусов/ошибок, сериализации, feature flags и public API; генерировать клиентские типы по контракту. Запретить drift схем.
-- [ ] M1.5 Подготовить CI матрицу Windows/Linux/macOS с ограничением ресурсов, lint/format/tests, проверкой зависимостей и лицензий, сохранением артефактов. Старые workflows не отключать до появления доказанного эквивалента.
+- [ ] M1.5 Подготовить ручную матрицу Windows/Linux/macOS с ограничением ресурсов, lint/format/tests, проверкой зависимостей и лицензий, сохранением артефактов. Сборку выполнять на `trust-test` по [BUILD.md](BUILD.md); GitHub Actions запрещены. Недоступные платформы отмечать BLOCKED/NOT_RUN.
 
 **G1:** один согласованный dependency graph; сборка в изоляции получает правильные форкованные зависимости; конфигурационные golden-тесты совпадают; нет незаявленных изменений public contract; проверены пути разных дисков. Сборка и тесты проводятся на этапе реализации, не в текущей документационной задаче.
 
@@ -161,7 +161,7 @@ flowchart TD
 | Предыдущие изменения storage | DONE (локально) | root `5a71603`, 18 рекурсивных gitlinks без расхождений |
 | Документация проекта | DOCS_ONLY | этот набор документов, проверка Markdown и Git |
 | M0 | IN_PROGRESS | [STATUS.md](baseline/STATUS.md), 18 проверенных исторических gitlinks, по 53 Windows runtime-ответа Python и Rocket, классифицированы расхождения. Полная изоляция baseline и утверждение scope остаются открытыми |
-| M1 | IN_PROGRESS | root workspace, `aw-config`, contracts и CI matrix частично реализованы; G1 OPEN |
+| M1 | IN_PROGRESS | root workspace, `aw-config`, contracts и ручная матрица проверок частично реализованы; G1 OPEN |
 | M2 | IN_PROGRESS | обе legacy SQLite-схемы через явный путь, повтор по закреплённому источнику, транзакционный rollback, сохранение кратности событий и порядка совпадающих Peewee-интервалов. Full profile, ID mapping, SQLCipher и query parity открыты |
 | M3 | IN_PROGRESS | отдельный read-only `/api/v1` slice, отказ при SQLite sidecars и неподдерживаемом encryption; legacy API parity и durable writes впереди |
 | M4–M5 | PARTIAL | Linux `awatcher --features bundle` собран и проверен в CI с актуальным сервером. Целевые native collectors, CLI, tray и runtime ещё требуют интеграции |

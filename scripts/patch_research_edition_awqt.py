@@ -6,7 +6,7 @@ default_config, so participant machines register start-at-login on first
 launch (aw-qt#131) without any setup steps. The user can still disable it
 from the tray afterwards; aw-qt never re-enables once its marker is written.
 
-Run as part of the CI build for research edition:
+Run during manual preparation of a Research Edition build:
     python3 scripts/patch_research_edition_awqt.py <path/to/aw_qt/config.py>
 
 Fails closed if the key is absent, which means the aw-qt submodule pin

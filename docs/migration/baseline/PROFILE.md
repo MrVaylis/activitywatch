@@ -124,7 +124,7 @@ semantic digest, migration policy, verification result и recovery action.
 | P15 stopwatch | Rust bucket type general.stopwatch, [worker](../../../aw-server-rust/aw-datastore/src/worker.rs) 311, 725–821; UI settings and events | preserve event IDs/times/data incl running/manual timers; verify state across restart and partial edit |
 | P16 encrypted state / auth | [main](../../../aw-server-rust/aw-server/src/main.rs) 380–395, 544–577; [datastore features](../../../aw-server-rust/aw-datastore/Cargo.toml) | retain mode/key reference and access policy, key material via protected channel only; synthetic wrong/missing/correct key tests |
 | P17 logs/cache/assets | [STORAGE](../../../STORAGE.md), [Python dirs](../../../aw-core/aw_core/dirs.py), [Rust dirs](../../../aw-server-rust/aw-server/src/dirs.rs), A5 custom pages | logs preserve per policy/rotation; cache rebuild only classified derived items, preserve user-owned pages/assets and custom config; check path permissions and asset references |
-| P18 OS integration | [Qt manager](../../../aw-qt/aw_qt/manager.py), [Tauri manager](../../../aw-tauri/src-tauri/src/manager.rs), [release](../../../.github/workflows/release.yml) | inventory installed edition/version, launcher/autostart/permissions and feature availability; reinstall only authorized; stale process state excluded |
+| P18 OS integration | [Qt manager](../../../aw-qt/aw_qt/manager.py), [Tauri manager](../../../aw-tauri/src-tauri/src/manager.rs), [manual build](../BUILD.md) | inventory installed edition/version, launcher/autostart/permissions and feature availability; reinstall only authorized; stale process state excluded |
 
 **Исключения из общей изоляции, подтверждённые исходниками.**
 Rust queue default_queue_path использует profile-aware configured data root,
@@ -294,13 +294,13 @@ candidate evidence only: [close durability](../../../aw-server-rust/aw-datastore
 
 ## 7. OS / architecture / optional feature matrix
 
-SOURCE: [release workflow](../../../.github/workflows/release.yml)
+HISTORICAL SOURCE: [release workflow at 48c6132](https://github.com/MrVaylis/activitywatch/blob/48c6132a260bc293ed4f75394339fb3d4ebc43de/.github/workflows/release.yml)
 485–533 (Qt), 1197–1242 (Tauri), 1643–1648 (architecture naming),
 [ABI gate](../../../scripts/package/host-abi-gate.sh),
 [PE gate](../../../scripts/package/assert-windows-pe-arch.py),
 [watchers](../../../awatcher/watchers/src/watchers.rs),
 [Android JNI](../../../aw-server-rust/aw-server/src/android/mod.rs).
-CI configuration is build intent, not evidence of released artifact or
+Historical CI configuration is build intent, not evidence of released artifact or
 supported OS version. All rows runtime NOT_RUN. Target scope proposals
 require owner confirmation (COMPATIBILITY.md).
 

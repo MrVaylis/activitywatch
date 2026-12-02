@@ -7,7 +7,7 @@
 | R01 | Расхождение SQLite/heartbeat, потеря durable данных или состояния профиля | P0 | mismatch golden/semantic hash, missing committed mutation/settings/privacy/device identity | полный profile manifest, backup/restore, SQLCipher, parity, crash до/после commit и retry, no loss/resurrection | data / G2 |
 | R02 | Пустая БД из-за неверного default или отключённого диска | P0 | resolution mismatch, неожиданный новый профиль | общий резолвер, fail closed, тесты ACL/volume/rollback | config / G1,G2 |
 | R03 | Rollback на устаревшую копию после новых записей | P0 | newer mutations отсутствуют в restore или удалённое восстановлено | A4.1, single-writer transition, reverse migration или утверждённый fail-forward, RPO/RTO и fault rehearsal после новых insert/update/delete/settings | data / G8,G9 |
-| R04 | Rust Git dependencies используют upstream вместо форков | P1 | graph/lock содержит неожиданный URL/revision | pinned workspace graph, CI audit, source manifest | integration / G1 |
+| R04 | Rust Git dependencies используют upstream вместо форков | P1 | graph/lock содержит неожиданный URL/revision | pinned workspace graph, ручной dependency audit, source manifest | integration / G1 |
 | R05 | Неограниченная очередь или panic при disconnect | P1 | unbounded queue, response send failure, growth/panic | quotas/backpressure, safe cancellation, stress/fault tests | backend / G2,G3 |
 | R06 | Нарушение API совместимости при Rocket→Axum | P1 | legacy client failing, diff status/body/error | route-by-route golden contracts, внешние fixtures, параллельная проверка | backend / G3 |
 | R07 | Обновление с чужого канала или смешанные UI/API | P1 | wrong updater URL, mismatch manifest | собственный подписанный канал, release asset verification, rollback | release / G8 |

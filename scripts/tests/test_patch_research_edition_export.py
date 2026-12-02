@@ -1,4 +1,6 @@
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -243,10 +245,38 @@ def test_sanitizer_allowlist_covers_config_categories():
     assert missing == []
 
 
-def test_every_research_build_patches_the_export_sanitizer():
-    workflow = (
-        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml"
-    ).read_text(encoding="utf-8")
+@pytest.mark.parametrize("target", ["qt", "tauri"])
+@pytest.mark.parametrize("fail_export", [False, True])
+def test_manual_research_preparation_requires_export_sanitizer(tmp_path, monkeypatch, target, fail_export):
+    path = Path(__file__).parents[1] / "package" / "prepare_research_sources.py"
+    spec = importlib.util.spec_from_file_location("prepare_research_sources", path)
+    prepare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prepare)
+    calls = []
 
-    assert workflow.count("python3 scripts/patch_research_edition_config.py") == 3
-    assert workflow.count("python3 scripts/patch_research_edition_export.py") == 3
+    def run(args, *, cwd, stdout, check):
+        assert cwd == tmp_path and stdout == sys.stderr and check
+        calls.append(args[1])
+        if fail_export and args[1].endswith("patch_research_edition_export.py"):
+            raise subprocess.CalledProcessError(1, args)
+
+    def emit(args, *, cwd, text):
+        assert cwd == tmp_path and text
+        calls.append(args[1])
+        return "[]\n"
+
+    monkeypatch.setattr(prepare.subprocess, "run", run)
+    monkeypatch.setattr(prepare.subprocess, "check_output", emit)
+    if fail_export:
+        with pytest.raises(subprocess.CalledProcessError):
+            prepare.prepare(tmp_path, target)
+    else:
+        assert prepare.prepare(tmp_path, target) == "[]"
+
+    expected = ["scripts/patch_research_edition_config.py"]
+    if target == "qt":
+        expected.append("scripts/patch_research_edition_awqt.py")
+    expected.append("scripts/patch_research_edition_export.py")
+    if not fail_export:
+        expected.append("scripts/emit_research_category_preset.py")
+    assert calls == expected

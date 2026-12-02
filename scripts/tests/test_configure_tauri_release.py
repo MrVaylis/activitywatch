@@ -2,10 +2,8 @@ import base64
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import textwrap
 
 import pytest
 
@@ -112,6 +110,9 @@ def test_standard_version_changes_without_changing_update_trust(config):
     after = json.loads(config.read_text())
     assert after["version"] == "0.14.0-rc.2"
     before["version"] = after["version"]
+    if sys.platform == "win32":
+        # Windows MSI cannot represent a non-numeric prerelease identifier.
+        before["bundle"]["targets"] = ["nsis"]
     assert after == before
 
 
@@ -186,51 +187,30 @@ def test_endpoint_drift_fails_closed(config):
 
 
 @pytest.mark.parametrize(
-    "event,ref,research,success",
+    "publishable,research,success",
     [
-        ("push", "refs/tags/v0.14.0b5-research", "true", False),
-        ("workflow_dispatch", "refs/heads/master", "true", False),
-        ("pull_request", "refs/pull/1/merge", "true", True),
-        ("push", "refs/heads/master", "true", True),
-        ("push", "refs/tags/v0.14.0", "false", True),
+        (True, True, False),
+        (False, True, True),
+        (True, False, True),
+        (False, False, True),
     ],
 )
-def test_workflow_requires_keys_only_for_publishable_research_builds(
+def test_manual_configuration_requires_keys_for_publishable_research_builds(
     config,
-    event,
-    ref,
+    publishable,
     research,
     success,
 ):
-    workflow = (ROOT / ".github/workflows/release.yml").read_text()
-    step = workflow.split(
-        "      - name: Configure Tauri release version and update channel\n"
-    )[1]
-    script = textwrap.dedent(
-        step.split("        run: |\n")[1].split("        env:\n")[0]
-    )
-    work = config.parent / "build"
-    shutil.copytree(ROOT / "scripts/package", work / "scripts/package")
-    target = work / "aw-tauri/src-tauri/tauri.conf.json"
-    target.parent.mkdir(parents=True)
-    shutil.copyfile(config, target)
-    env = dict(
-        os.environ,
-        AW_RESEARCH_EDITION=research,
-        GITHUB_REF=ref,
-        GITHUB_EVENT_NAME=event,
-        VERSION_NO_V="0.14.0b5",
-        TAURI_UPDATER_PUBLIC_KEY_RESEARCH="",
-        TAURI_SIGNING_PRIVATE_KEY="",
-    )
-    result = subprocess.run(
-        ["bash", "-e", "-c", script], cwd=work, env=env, text=True, capture_output=True
-    )
+    before = config.read_bytes()
+    args = ["--research"] if research else []
+    if publishable:
+        args.append("--require-signing-key")
+    result = run_configure(config, *args, version="v0.14.0b5")
     assert (result.returncode == 0) == success, result.stderr
-    if success and research == "true":
-        assert json.loads(target.read_text())["plugins"]["updater"]["endpoints"] == []
+    if success and research:
+        assert json.loads(config.read_text())["plugins"]["updater"]["endpoints"] == []
     if not success:
-        assert target.read_bytes() == config.read_bytes()
+        assert config.read_bytes() == before
 
 
 @pytest.mark.parametrize("edition", ["standard", "research"])

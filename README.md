@@ -27,17 +27,10 @@
 
   <b>
     <a href="https://activitywatch.net/contributors/">Contributor stats</a>
-    — <a href="https://activitywatch.net/ci/">CI overview</a>
   </b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ActivityWatch/activitywatch/actions?query=branch%3Amaster">
-    <img title="Build Status GitHub" src="https://github.com/ActivityWatch/activitywatch/actions/workflows/release.yml/badge.svg?branch=master" />
-  </a>
-  <a href="https://ci.appveyor.com/project/ErikBjare/activitywatch">
-    <img title="Build Status Appveyor" src="https://ci.appveyor.com/api/projects/status/vm7g9sdfi2vgix6n?svg=true" />
-  </a>
   <a href="https://docs.activitywatch.net">
     <img title="Documentation" src="https://readthedocs.org/projects/activitywatch/badge/?version=latest" />
   </a>
@@ -66,6 +59,8 @@
     <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.4957165.svg" />
   </a>
 </p>
+
+Сборка форка выполняется вручную на `trust-test`; порядок и ограничения описаны в [документации сборки](docs/migration/BUILD.md).
 
 <!--
 # TODO: Best practices badge that we should work towards, see issue #42.
