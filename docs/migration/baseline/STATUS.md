@@ -80,3 +80,11 @@ G0–G9 OPEN. G8 (native-only signed artifacts, resource budgets, platform matri
 | Python harness | API offline и query harness → **32 PASS**. `python -X utf8 -B -m unittest discover -s scripts/tests/migration_sources -q` → **16 PASS**. Проверка исторических gitlinks → 18 из 18. |
 
 G0–G9 остаются OPEN. Для G0 остаются полная изоляция эталона, согласование scope/denominator и решение по расхождениям контрактов. Для G2 остаются физическая идентичность источника, ID mapping, SQLite v1 display name, согласование метаданных и полный SQLCipher/WAL rehearsal. Target API, native collectors/lifecycle, полная UI E2E матрица, платформенная приёмка, подписанный дистрибутив и 72-часовой soak ещё требуются. Cutover и приёмка установленного кандидата зависят от готовности G8 и решения владельца. Текущий статус выпуска — **RELEASE_NO_GO**.
+
+## G0 — контейнерный baseline и решения владельца 02.12.2026
+
+- `2f4be512f58ed1668f87013c9510086fb7b62e10`: воспроизводимая подготовка исторических архивов, pinned dependency inputs, manifests, отдельные ограниченные Linux-контейнеры и manual CI workflow. Экспорт четырёх исторических gitlinks и локальные regression tests — **36 PASS**. GitHub dispatch дважды отклонён HTTP 422; удалённого CI evidence нет. [API.md](API.md#воспроизводимый-контейнерный-baseline-02122026).
+- [DECISIONS.md](DECISIONS.md): девять предложений P01–P09, трассировка всех 37 исторических различий из 53 fixtures и дополнительные условия проверки. Идентификаторы сверены с fixture: 37 уникальных, 16 остальных сохраняются в denominator. Все решения требуют явного утверждения; target API и historical fixtures не изменены.
+- **Изолированный runtime baseline текущих 53 cases — выполнен.** Ubuntu 24.04.5 disposable VM, Docker 29.1.3, отдельные ограниченные Linux-контейнеры. 53 wire-ответа на engine, оба exit 0, без OOM, очищены контейнеры, VM остановлена. SHA-256 архива и 11 файлов подтверждены на хосте; офлайн parity воспроизвела все строки: 16 MATCH / 35 DIFFERENT / 2 EXPECTATION_MISMATCH, состав 37 различий совпал с Windows. [Evidence, provenance и hashes](API.md#фактический-linux-runtime-capture). `gate_status=NOT_RUN` относится к gate, а не факту capture.
+
+G0 остаётся OPEN до утверждения решений и полного baseline Q1–Q4, scope/denominator и обязательных критериев. Остальные условия G1–G9 сохраняются. **RELEASE_NO_GO**.

@@ -270,3 +270,56 @@ python -X utf8 -B scripts/tests/migration_api/parity.py "$evidence/python.trace.
 | `heartbeat-negative-pulse`, `negative-pulse-readback` | При `pulsetime=-1` Python возвращает `200` с Event и записывает его, Rocket возвращает `400` с JSON `message`. Readback `1` → `0`. | **D08**, кандидат в дефект валидации с подтверждённым эффектом. `HeartbeatResource.post` проверяет конечность, Rocket `bucket_events_heartbeat` также требует неотрицательное значение. |
 
 M0.2 и M0.6 остаются **PARTIAL**. Следующие проверки остаются открытыми: независимая изоляция baseline, полный legacy query suite, auth-enabled матрица, positive/multipart import и rollback, restart/flush/migration и target parity. Утверждённых waiver для обнаруженных расхождений нет. G0 остаётся **OPEN**.
+
+## Воспроизводимый контейнерный baseline 02.12.2026
+
+В `2f4be512f58ed1668f87013c9510086fb7b62e10` добавлены `scripts/tests/migration_api/container_baseline.py`, `Containerfile`, offline regression tests и отдельный `workflow_dispatch` [migration-api-baseline.yml](../../../.github/workflows/migration-api-baseline.yml). На этапе `prepare` сверяются исторические gitlinks root `3b9553f5439e24741ba4264cf2ee7fb32b330fad`, архивируются только pinned tracked sources четырёх репозиториев и фиксируются SHA-256 lock-файлов: Python `b3f68e8d7f17a5f6c66371e538eb29aa94a01bf0f67b8194553606509eb7cd31`, Rocket `af39ccf5595d809d552f6fa4f256ea875d3c661e3b85ab8e9c8543d7f2855ae5`. Локальный экспорт завершён успешно. Сборка использует immutable base-image digests, Cargo `--locked`, Poetry runtime lock с markers и hashes, установку трёх локальных пакетов `--no-deps`, `pip check` и сравнение установленных `.py` с исходниками. Build-system зависимости и сам базовый образ требуют отдельного provenance; сетевой доступ допускается на стадии сборки, не capture.
+
+Операторский `run` независимо проверяет Docker inspect и создаёт отдельный контейнер на engine: network none, non-root, read-only rootfs, `/tmp` tmpfs, private IPC/cgroup, cap-drop ALL, no-new-privileges, отсутствие host mounts/ports/devices, RAM 1 GiB, swap 0, CPU 1, pids 64. `capture.py --isolated-linux` повторно проверяет фактические границы внутри контейнера перед стартом, сохраняет 53 wire-ответа и provenance, затем оператор проверяет exit code и удаляет контейнеры. SHA-256 evidence и результат повторного сравнения формируются отдельно от статуса gate.
+
+Локальная проверка harness и одного offline legacy query case:
+
+```powershell
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD='1'
+python -X utf8 -B -m pytest -q -p no:cacheprovider --tb=short scripts/tests/migration_api scripts/tests/query_parity/test_harness.py::test_record_report_ignores_skipped_calls
+```
+
+Результат **36 PASS**, exit 0. Два запуска `gh workflow run migration-api-baseline.yml --repo MrVaylis/activitywatch --ref master` отклонены GitHub с HTTP 422 `Actions has been disabled for this repository`, хотя GET actions/permissions вернул `enabled=true`, а workflow имеет state `active`. CI run ID не получен; причину расхождения ответов API не установили. Настройки репозитория не изменялись. Предложения по всем 37 различающимся cases и дополнительным историческим контрактам — [DECISIONS.md](DECISIONS.md), статус OWNER_APPROVAL_REQUIRED.
+
+### Фактический Linux runtime capture
+
+Вместо недоступного CI создана отдельная временная VMware Workstation VM: Ubuntu 24.04.5 LTS, 2 vCPU, 6 GiB RAM, 30 GiB virtual disk, без shared folders/clipboard и без подключения пользовательского профиля. SHA-256 исходного Ubuntu cloud VMDK `9a1e3959c9f4ad9d4752101fd4ff9a43191fb7d72e61fa20e033f9fd235ce794` совпал с опубликованным HTTPS SHA256SUMS. Сетевой NAT использовался для подготовки образов. Архив только исторических исходников и harness был передан на read-only ISO; внутри VM подтверждён SHA-256 `09560cd25780d7679a2c7e0152f46c8e1872577659441130e86b5b9164108708`. Docker 29.1.3, с установленным buildx. Первый старт VM исправлен заменой vmxnet3 на e1000 после ошибки отсутствующего PCIe-слота, SSH до key exchange закрывался; запуск и получение evidence выполнены через cloud-init/serial. Первый build остановился из-за отсутствующего buildx, повтор после его установки успешен. Ни один из этих сбоев не потребовал ослабления runtime isolation или изменения настроек Windows/GitHub.
+
+Собраны и проверены CPython 3.12.16 (GCC 12.2.0), 66 установленных Python source files, Rust `1.99.0` x86_64-unknown-linux-gnu, Cargo `1.99.0`, dev profile. Python info сообщает `v0.13.2`, Rocket — `v0.14.0 (rust)`. Сборка Cargo по lock завершилась за 1m21s; это техническое время сборки, не benchmark приложения. Два последовательных контейнера одного неизменного образа имели разные container ID, независимо подтверждённые external inspect и внутренним preflight:
+
+| Параметр | Фактический результат у обоих engines |
+|---|---|
+| Network / host mounts | `NetworkMode=none`, только `lo`, mounts `[]`, запрет host binds/devices/ports проверен |
+| Identity / privilege | UID:GID `10001:10001`, hostname `aw-migration`, non-root, CapDrop ALL, capabilities zero, no-new-privileges |
+| Storage | read-only rootfs, `/tmp` tmpfs 128 MiB, `rw,noexec,nosuid,nodev`, mount allowlist PASS |
+| Namespaces / budgets | private cgroup v2 и IPC, RAM 1,073,741,824 B, swap 0 B, CPU 100000/100000, pids 64 |
+| Profile / transport | `testing`, синтетический профиль, owned IPv4 loopback listener, 53 wire-ответа на engine |
+| Exit / cleanup | оба `ExitCode=0`, `Running=false`, `OOMKilled=false`, пустые stderr; контейнеры удалены, VM остановлена (`vmrun list`: 0 running VMs) |
+
+| Артефакт | SHA-256 / image digest |
+|---|---|
+| Python base image | `sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6` |
+| Rust base image | `sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6` |
+| Итоговый image ID | `sha256:380e6894beeead6374681f2aa7bb0b41f201c493447fb4b80131cae3b4de8400` |
+| Python executable | `837a48d7afd08447fb43e28b282026fadb59368620072e57e01f66d12977e5ce` |
+| Python artifact / venv | `837a8ff75908ced2f7ecd1cee3898a57233d4b3e5085e6ef76307d033f6ae728` |
+| Rocket executable / artifact | `76b950df280719863b28033654194159dfad457c7bbabd96f3d29e0a6073b9b1` |
+| Python manifest | `8322673d2d30fd03f775e6068fe50a970a3796af218caa682e455fe536786d48` |
+| Rocket manifest | `7ffa678c4faaa55e59f4219f6f21cac83e5fd0ef2a086f3ba99d30381779f7c3` |
+| Python external isolation | `0e53d7718ac8d5b2757cca0446ee1c7ee7a59ffc9421bd8e99593b3401d0fa22` |
+| Rocket external isolation | `cf3596a7a50c9a1300dd4f40f216332fceb960bafdc0b024051df2cccd1e2b8f` |
+| Python trace | `5d6040203dc3265e7d4063e13af6fdebe0d6e14f8e3a3e8a53292fa384e3a10d` |
+| Rocket trace | `25277a10a291331061d4b6548b5a0b794b7dd99dab0df298385c0c3404072a38` |
+| Parity report | `77de369a8bdd13f5332b308cbd5b1861926d40f5ca8aec35651ac17275c167cf` |
+| `evidence.tar.gz` (16 768 bytes) | `63e5cbe84580a19820fe3920e8b47d5c6417a465800ceb1147e70a13ee0a6a3f` |
+
+Архив содержит оба trace, manifests, external isolation, exit states, stderr, `parity.json`, `sha256.json` и base-image digests. На хосте архив восстановлен из serial output, SHA-256 и все 11 записей `sha256.json` подтверждены. Независимый офлайн-вызов `parity.compare()` с архивными pinned источниками и обоими манифестами воспроизвёл весь `cases` массив из `parity.json`; у обоих engines ровно 53 `responses` и 53 `wire_responses`, fixture hash `f40f793136ab3bd5a6589491993192790c156bbef0db5d41e71dcf1e8c08dbbb`.
+
+**Результат: 16 MATCH / 35 DIFFERENT / 2 EXPECTATION_MISMATCH / 0 UNASSERTED**. Набор всех 37 отличающихся case IDs совпадает с Windows characterization без добавлений и исключений. `insert-bulk` вновь дал `200 []` против `200` с двумя Event, `count-three` — 3 у обоих. `invalid-limit` вновь дал 400 против 200 со всеми тремя событиями. Валидный одиночный JSON object записан Python (`count=1`) и отклонён Rocket (`count=0`); отрицательный pulsetime записан Python (`count=1`) и отклонён Rocket (`count=0`). Merge вернул duration 5.0 с одинаковым instant. Таким образом, текущий 53-case baseline в заявленной Linux-изоляции выполнен; Windows-наблюдения подтверждены по составу различий и ключевым семантическим проверкам. Это runtime characterization, не target parity или gate PASS (`gate_status=NOT_RUN`). Raw evidence сохранён вне Git в выделенном временном каталоге; его хеши зафиксированы здесь.
+
+G0 остаётся OPEN: owner approval P01–P09, agreed denominator, полный Q1–Q4, полный legacy query suite, auth-enabled/security, positive/multipart import, rollback, restart/flush/migration и target parity не завершены. Независимый GitHub-hosted CI прогон также отсутствует. M0.2/M0.6 остаются PARTIAL; RELEASE_NO_GO.
