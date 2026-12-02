@@ -1,0 +1,31 @@
+ARG PYTHON_IMAGE
+ARG RUST_IMAGE
+FROM ${RUST_IMAGE} AS rocket-build
+WORKDIR /build/aw-server-rust
+COPY aw-server-rust/ .
+ENV CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 RAYON_NUM_THREADS=1
+RUN mkdir -p /build/empty-webui /out \
+    && AW_WEBUI_DIR=/build/empty-webui cargo build --locked --jobs 2 -p aw-server --bin aw-server \
+    && cp target/debug/aw-server /out/aw-server \
+    && rustc -Vv > /out/rust-build.txt \
+    && cargo -V >> /out/rust-build.txt
+
+FROM ${PYTHON_IMAGE}
+WORKDIR /baseline
+ENV PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8 TZ=UTC
+COPY aw-core/ aw-core/
+COPY aw-client/ aw-client/
+COPY aw-server/ aw-server/
+COPY aw-server-rust/ aw-server-rust/
+COPY scripts/tests/migration_api/ scripts/tests/migration_api/
+COPY requirements.txt source-pins.json ./
+COPY --from=rocket-build /out/aw-server /baseline/bin/aw-server
+COPY --from=rocket-build /out/rust-build.txt /baseline/rust-build.txt
+RUN python -m venv --copies /baseline/venv \
+    && /baseline/venv/bin/python -I -m pip --isolated --disable-pip-version-check install --no-input --require-hashes --no-deps -r requirements.txt \
+    && /baseline/venv/bin/python -I -m pip --isolated --disable-pip-version-check install --no-input --no-deps ./aw-core ./aw-client ./aw-server \
+    && /baseline/venv/bin/python -I -m pip check \
+    && /baseline/venv/bin/python -B scripts/tests/migration_api/container_baseline.py manifest \
+    && groupadd --gid 10001 aw-migration \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin aw-migration
+USER 10001:10001
