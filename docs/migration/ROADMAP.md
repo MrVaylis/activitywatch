@@ -1,6 +1,6 @@
 # Roadmap полной миграции
 
-Статус: M0 продолжается, M1, M3 и M6 частично реализованы; [текущие evidence и ограничения](baseline/STATUS.md). G0 открыт, G1 не допущен. Владелец продукта принимает результат каждого release gate. Контрольная точка исходников — `activitywatch@5a71603`, контрольная точка M0 до новых изменений — `3b9553f`.
+Статус на 03.12.2026: M0–M7 находятся на разных стадиях незавершённой реализации; M8–M9 запланированы. [Текущие evidence и ограничения](baseline/STATUS.md). G0 открыт, G1 не допущен. Владелец продукта принимает результат каждого release gate. Контрольная точка исходников — `activitywatch@5a71603`, контрольная точка M0 до новых изменений — `3b9553f`.
 
 Цель: сохранить функциональность ActivityWatch и совместимость данных, полностью заменить Python/Qt и Rocket в основной поставке на Rust/Axum/Tokio, заменить Vue на Svelte 5/SvelteKit 2/TypeScript/Bun/shadcn-svelte, унифицировать конфигурацию, уменьшить память и нагрузку CPU. Переход проверяемый, с обратимыми контрольными точками. Метрики и правила допуска — [QUALITY-GATES.md](QUALITY-GATES.md); архитектура — [ARCHITECTURE.md](ARCHITECTURE.md); полнота модулей и функций — [COMPATIBILITY.md](COMPATIBILITY.md).
 
@@ -160,11 +160,11 @@ flowchart TD
 |---|---|---|
 | Предыдущие изменения storage | DONE (локально) | root `5a71603`, 18 рекурсивных gitlinks без расхождений |
 | Документация проекта | DOCS_ONLY | этот набор документов, проверка Markdown и Git |
-| M0 | IN_PROGRESS | [STATUS.md](baseline/STATUS.md), 18 проверенных исторических gitlinks, по 53 Windows runtime-ответа Python и Rocket, классифицированы расхождения. Полная изоляция baseline и утверждение scope остаются открытыми |
+| M0 | IN_PROGRESS | [STATUS.md](baseline/STATUS.md), 18 проверенных исторических gitlinks, по 53 Windows и изолированных Linux runtime-ответа Python и Rocket; состав 37 различий воспроизведён. Полный baseline Q1–Q4, решения P01–P09 и утверждение scope/denominator остаются открытыми |
 | M1 | IN_PROGRESS | root workspace, `aw-config`, contracts и ручная матрица проверок частично реализованы; G1 OPEN |
 | M2 | IN_PROGRESS | обе legacy SQLite-схемы через явный путь, повтор по закреплённому источнику, транзакционный rollback, сохранение кратности событий и порядка совпадающих Peewee-интервалов. Full profile, ID mapping, SQLCipher и query parity открыты |
 | M3 | IN_PROGRESS | отдельный read-only `/api/v1` slice, отказ при SQLite sidecars и неподдерживаемом encryption; legacy API parity и durable writes впереди |
-| M4–M5 | PARTIAL | Linux `awatcher --features bundle` собран и проверен в CI с актуальным сервером. Целевые native collectors, CLI, tray и runtime ещё требуют интеграции |
+| M4–M5 | PARTIAL | Linux `awatcher --features bundle` собран и проверен в историческом CI на прежних pins. Актуальные pins требуют ручной проверки на trust-test; native collectors, CLI, tray и runtime ещё требуют интеграции |
 | M6 | IN_PROGRESS | fixture-backed activity, timeline, search, buckets, reports и trends, UTC ranges, AFK и export. Один browser smoke выполнен. Полный UI, DST и legacy/runtime E2E открыты |
 | M7 | PARTIAL | Tauri ожидает готовность единственного writer. Windows harness Tauri и notify tests прошли после обновления pin. Sync, desktop/notification runtime и платформенная матрица открыты |
 | M8–M9 | PLANNED | release candidate, нагрузка, rollback и live acceptance |

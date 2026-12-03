@@ -6,6 +6,8 @@
 
 Статусы проверок: `PLANNED`, `NOT_RUN`, `PASS`, `FAIL`, `BLOCKED`, `WAIVED` (только явно согласованное исключение с риском, owner и сроком). Не заменять NOT_RUN на PASS, не использовать успешную компиляцию как доказательство работы функции. Для каждого gate фиксировать SHA, дату/время, окружение, команду, exit code, журнал, fixture/hash, версии инструментов, результаты и отклонения. Результаты содержат только синтетические данные.
 
+`OPEN` обозначает незакрытое решение о gate; `PARTIAL` — степень реализации этапа. Эти статусы независимы от результата отдельной проверки. Исторический PASS применяется только к проверенному SHA или артефакту; изменение pins требует проверки затронутого scope.
+
 Evidence ledger: `requirement_id, case_id, gate_id, required|optional, platform, architecture, feature/profile, fixture_hash, source_sha, artifact_hash, command, exit_code, timestamp, environment, status, result_uri, owner, waiver_decision`. В M0 фиксировать обязательный denominator по case × platform × feature до запуска. PASS rate = число обязательных PASS / число обязательных cases; WAIVED, BLOCKED, FAIL, NOT_RUN не являются PASS. Снятие обязательности — отдельное решение владельца с причиной, изменением compatibility/risk/denominator и версией матрицы. P0/P1 нельзя снимать формальным waiver. Evidence привязано к конкретным SHA/артефактам; после изменения кандидата повторить затронутые cases. G9 принимает точно те же candidate artifact hashes, что G8.
 
 ## Q1. Outcome KPI и бюджеты

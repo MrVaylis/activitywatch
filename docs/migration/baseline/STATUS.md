@@ -5,7 +5,7 @@
 | Задача | Ответственный | Статус | Evidence / ограничение |
 |---|---|---|---|
 | M0.1 | root | PARTIAL | [SOURCES.md](SOURCES.md): 14 уникальных репозиториев, проверены 18 исторических gitlinks. Утверждение ADR сохранения истории и комплекта notices `aw-watcher-input` открыто |
-| M0.2 | API | PARTIAL | [API.md](API.md): 24 уникальные пары method/path, Windows capture выполнил 53 HTTP-сценария на каждом из двух исторических серверов. `16 MATCH / 35 DIFFERENT / 2 EXPECTATION_MISMATCH`. Полная изоляция baseline и target parity остаются открытыми |
+| M0.2 | API | PARTIAL | [API.md](API.md): 24 уникальные пары method/path, Windows и изолированный Linux capture выполнили по 53 HTTP-сценария на каждом из двух исторических серверов. `16 MATCH / 35 DIFFERENT / 2 EXPECTATION_MISMATCH`. Полный согласованный oracle, scope и дополнительные baseline cases остаются открытыми; target parity проверяется в G3 |
 | M0.3 | UI | SOURCE_INVENTORY_COMPLETE | [UI.md](UI.md), `4f38e73`: 209 requirement/case IDs, 26 route records, 78 Vue и 445 строк маркеров; E2E и семантическая полнота остаются открытыми |
 | M0.4 | fixtures | VERIFIED_GENERATION | [FIXTURES.md](FIXTURES.md), `7afb746`: 100k/1m/10m, обе SQLite схемы, row counts/quick_check, исправленный Peewee range, SHA и sizes; импорт через runtime и peak RAM/disk NOT_RUN |
 | M0.5 | root | PARTIAL | [BENCHMARKS.md](BENCHMARKS.md): текущий harness SHA `f3fc77e9…`, exploratory smoke, три 100k запуска с import/export и одиночный 10m synthetic run PASS; полная Q1–Q4 матрица и comparative baseline NOT_RUN |
@@ -88,3 +88,16 @@ G0–G9 остаются OPEN. Для G0 остаются полная изол�
 - **Изолированный runtime baseline текущих 53 cases — выполнен.** Ubuntu 24.04.5 disposable VM, Docker 29.1.3, отдельные ограниченные Linux-контейнеры. 53 wire-ответа на engine, оба exit 0, без OOM, очищены контейнеры, VM остановлена. SHA-256 архива и 11 файлов подтверждены на хосте; офлайн parity воспроизвела все строки: 16 MATCH / 35 DIFFERENT / 2 EXPECTATION_MISMATCH, состав 37 различий совпал с Windows. [Evidence, provenance и hashes](API.md#фактический-linux-runtime-capture). `gate_status=NOT_RUN` относится к gate, а не факту capture.
 
 G0 остаётся OPEN до утверждения решений и полного baseline Q1–Q4, scope/denominator и обязательных критериев. Остальные условия G1–G9 сохраняются. **RELEASE_NO_GO**.
+
+## Сверка актуальных source pins 03.12.2026
+
+Root `aba360d5bf62d3bae32e67693c0f75fe35cbc08c` удалил GitHub Actions и обновил gitlinks. Результаты прежних срезов привязаны к их ревизиям; они не переаттестуют новые dependency pins.
+
+| Компонент | Gitlink на aba360d | Проверка актуального pin |
+|---|---|---|
+| aw-server-rust | `a85426e` | Сборка/runtime NOT_RUN |
+| aw-notify | `84bbb4b` | Сборка/runtime NOT_RUN |
+| aw-tauri | `376c977` | Сборка/runtime NOT_RUN |
+| awatcher | `dbddde8` | Сборка/runtime NOT_RUN |
+
+Текущие потребители используют server pin `a85426e7b2b0d870e9634cb1465b0dd7b9c5872e`. Ручная проверка новых pins обязательна по [BUILD.md](../BUILD.md). Доступ к raw Linux evidence из стабильного хранилища в этом аудите не проверен. Предыдущий synthetic M2 slice требует повторной валидации после утверждения ADR-002/003/007 и P09; наличие реализации не является согласованием контракта, RPO/RTO или разрешением на cutover.
