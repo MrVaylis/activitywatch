@@ -301,16 +301,16 @@
   }
 </script>
 
-<div class="space-y-6">
-  <div class="flex flex-wrap items-end justify-between gap-3">
-    <div>
+<div class="activity-explorer min-w-0 space-y-4 sm:space-y-6">
+  <div class="flex flex-wrap items-center justify-between gap-2 sm:items-end sm:gap-3">
+    <div class="min-w-0 flex-1 basis-40">
       <Badge variant="success">Синтетические данные</Badge>
-      <h1 class="mt-3 text-3xl font-semibold tracking-tight">{title}</h1>
-      <p class="mt-2 text-sm text-muted-foreground">
+      <h1 class="mt-1.5 break-words text-2xl font-semibold tracking-tight sm:mt-3 sm:text-3xl">{title}</h1>
+      <p class="mt-1 text-xs text-muted-foreground sm:mt-2 sm:text-sm">
         Диапазоны UTC · только события из локального fixture transport
       </p>
     </div>
-    <Button variant="outline" onclick={reload} disabled={exporting}>Обновить</Button>
+    <Button variant="outline" class="min-h-10 px-3 sm:px-4" onclick={reload} disabled={exporting}>Обновить</Button>
   </div>
 
   {#if kind === 'activity' && params.viewId && !['default', 'summary'].includes(params.viewId)}
@@ -324,46 +324,48 @@
     >
   {/if}
 
-  <Card class="space-y-4 p-4">
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <label class="grid gap-1 text-xs font-medium"
+  <Card class="space-y-3 p-3 sm:space-y-4 sm:p-4">
+    <div class="grid grid-cols-2 items-end gap-2 sm:gap-3 xl:grid-cols-4">
+      <label class="filter-field filter-date-field"
         >Период<select
           value={period}
           onchange={(e) => changePeriod(e.currentTarget.value)}
-          class="rounded-lg border border-input bg-background p-2 text-sm"
+          class="filter-control"
           >{#each periodOptions as option}<option value={option[0]}>{option[1]}</option
             >{/each}</select
         ></label
       >
       {#if period !== 'custom' && period !== 'alltime'}
-        <label class="grid gap-1 text-xs font-medium"
+        <label class="filter-field filter-date-field"
           >Дата<input
             type="date"
             value={date}
             onchange={(e) => {
               if (e.currentTarget.value) navigate(period, e.currentTarget.value);
             }}
-            class="rounded-lg border border-input bg-background p-2 text-sm"
+            class="filter-control"
           /></label
         >
-        <div class="flex flex-wrap items-end gap-2">
+        <div class="col-span-2 grid grid-cols-2 gap-2 xl:col-span-1" role="group" aria-label="Навигация по периоду">
           <Button
             variant="outline"
+            class="min-h-10 min-w-0 px-2"
             disabled={!!rangeState.error}
             onclick={() => navigate(period, shiftPeriod(period, date, -1))}>← Назад</Button
           ><Button
             variant="outline"
+            class="min-h-10 min-w-0 px-2"
             disabled={!!rangeState.error}
             onclick={() => navigate(period, shiftPeriod(period, date, 1))}>Вперёд →</Button
           >
         </div>
       {/if}
       {#if kind !== 'bucket'}
-        <label class="grid gap-1 text-xs font-medium"
+        <label class={`filter-field ${period === 'custom' || period === 'alltime' ? 'filter-date-field' : 'col-span-2 sm:col-span-1'}`}
           >Устройство<select
             value={host}
             onchange={(e) => changeHost(e.currentTarget.value)}
-            class="rounded-lg border border-input bg-background p-2 text-sm"
+            class="filter-control"
             ><option value="@all">Все устройства</option
             >{#if host !== '@all' && !hosts.includes(host)}<option value={host}>{host}</option
               >{/if}{#each hosts as item}<option value={item}>{item}</option>{/each}</select
@@ -373,86 +375,87 @@
     </div>
     {#if period === 'custom'}
       <form
-        class="flex flex-wrap items-end gap-3"
+        class="grid grid-cols-2 items-end gap-2 sm:grid-cols-3 sm:gap-3"
         onsubmit={(e) => {
           e.preventDefault();
           applyCustom();
         }}
       >
-        <label class="grid gap-1 text-xs font-medium"
+        <label class="filter-field filter-date-field"
           >С<input
             type="date"
             required
             bind:value={fromDraft}
-            class="rounded-lg border border-input bg-background p-2 text-sm"
+            class="filter-control"
           /></label
         >
-        <label class="grid gap-1 text-xs font-medium"
+        <label class="filter-field filter-date-field"
           >По включительно<input
             type="date"
             required
             bind:value={toDraft}
-            class="rounded-lg border border-input bg-background p-2 text-sm"
+            class="filter-control"
           /></label
         >
-        <Button type="submit">Применить</Button>
+        <Button type="submit" class="col-span-2 min-h-10 sm:col-span-1">Применить</Button>
       </form>
     {/if}
-    {#if rangeState.range?.start && rangeState.range.end}<p class="text-xs text-muted-foreground">
+    {#if rangeState.range?.start && rangeState.range.end}<p class="break-words text-xs text-muted-foreground">
         {formatTimestamp(rangeState.range.start)} — {formatTimestamp(rangeState.range.end)} (правая граница
         исключена)
       </p>{/if}
     {#if controlError || rangeState.error}<p role="alert" class="text-sm text-red-600 dark:text-red-400">
         {controlError || rangeState.error}
       </p>{/if}
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <label class="grid gap-1 text-xs font-medium"
+    <div class="grid grid-cols-2 items-end gap-2 border-t border-border pt-3 sm:gap-3 xl:grid-cols-4">
+      <label class="filter-field col-span-2 sm:col-span-1"
         >Поиск по данным<input
           type="search"
           bind:value={search}
           maxlength="200"
           placeholder="Приложение, заголовок…"
-          class="rounded-lg border border-input bg-background p-2 text-sm"
+          class="filter-control"
         /></label
       >
-      <label class="grid gap-1 text-xs font-medium"
+      <label class="filter-field"
         >Категория<select
           bind:value={category}
-          class="rounded-lg border border-input bg-background p-2 text-sm"
+          class="filter-control"
           ><option value="">Все категории</option
           >{#if category && !categories.includes(category)}<option value={category}
               >{category}</option
             >{/if}{#each categories as item}<option value={item}>{item}</option>{/each}</select
         ></label
       >
-      {#if !windowOnly && kind !== 'bucket'}<label class="grid gap-1 text-xs font-medium"
+      {#if !windowOnly && kind !== 'bucket'}<label class="filter-field"
           >Клиент<select
             bind:value={client}
-            class="rounded-lg border border-input bg-background p-2 text-sm"
+            class="filter-control"
             ><option value="">Все клиенты</option>{#each clients as item}<option value={item}
                 >{item}</option
               >{/each}</select
           ></label
         >{/if}
-      <label class="grid gap-1 text-xs font-medium"
+      <label class="filter-field"
         >Мин. длительность, с<input
           type="number"
           min="0"
           bind:value={minDuration}
-          class="rounded-lg border border-input bg-background p-2 text-sm"
+          class="filter-control"
         /></label
       >
     </div>
-    <div class="flex flex-wrap items-center gap-4 text-sm">
-      <label class="flex items-center gap-2"
-        ><input type="checkbox" bind:checked={regex} /> Регулярное выражение</label
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+      <label class="flex min-h-10 min-w-0 items-center gap-2"
+        ><input class="size-4 shrink-0" type="checkbox" bind:checked={regex} /> Регулярное выражение</label
       >
-      {#if kind !== 'bucket'}<label class="flex items-center gap-2"
-          ><input type="checkbox" bind:checked={excludeAfk} /> Исключить известные AFK-интервалы</label
+      {#if kind !== 'bucket'}<label class="flex min-h-10 min-w-0 items-center gap-2"
+          ><input class="size-4 shrink-0" type="checkbox" bind:checked={excludeAfk} /> Исключить известные AFK-интервалы</label
         >{/if}
       <Button
         variant="ghost"
         size="sm"
+        class="min-h-10 px-2 sm:ml-auto"
         onclick={() => {
           search = '';
           category = '';
@@ -543,25 +546,27 @@
         class="p-4 text-sm"
         role="status">AFK watcher отсутствует: длительности не скорректированы.</Card
       >{/if}
-    <div class="grid gap-3 sm:grid-cols-3">
-      <Card class="p-5"
-        ><p class="text-xs text-muted-foreground">Сумма интервалов</p>
-        <p class="mt-2 text-2xl font-semibold">{formatDuration(total)}</p></Card
-      >
-      <Card class="p-5"
-        ><p class="text-xs text-muted-foreground">Интервалы после фильтра</p>
-        <p class="mt-2 text-2xl font-semibold">{rows.length}</p></Card
-      >
-      <Card class="p-5"
-        ><p class="text-xs text-muted-foreground">Категории в выборке</p>
-        <p class="mt-2 text-2xl font-semibold">{categoryGroups.length}</p></Card
-      >
-    </div>
+    <Card class="p-3 sm:p-5">
+      <dl class="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3 sm:gap-4">
+        <div class="col-span-2 min-w-0 border-b border-border pb-2 sm:col-span-1 sm:border-b-0 sm:pb-0">
+          <dt class="text-xs text-muted-foreground">Сумма интервалов</dt>
+          <dd class="mt-1 break-words text-xl font-semibold tabular-nums sm:text-2xl">{formatDuration(total)}</dd>
+        </div>
+        <div class="min-w-0">
+          <dt class="text-xs text-muted-foreground">Интервалы после фильтра</dt>
+          <dd class="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{rows.length}</dd>
+        </div>
+        <div class="min-w-0">
+          <dt class="text-xs text-muted-foreground">Категории в выборке</dt>
+          <dd class="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{categoryGroups.length}</dd>
+        </div>
+      </dl>
+    </Card>
     <p class="text-xs text-muted-foreground">
       {windowOnly ? 'Сводка использует window events.' : 'Лента включает выбранные источники.'} Пересечения
       источников суммируются; это fixture-метрика без legacy multidevice deduplication.
     </p>
-    {#if windowOnly}<div class="grid gap-4 lg:grid-cols-3">
+    {#if windowOnly}<div class="activity-groups grid min-w-0 gap-3 lg:grid-cols-3 lg:gap-4">
         <GroupSummary
           title="Категории"
           groups={categoryGroups}
@@ -571,13 +576,72 @@
           groups={titleGroups}
         />
       </div>{/if}
-    <div class="flex flex-wrap gap-2">
-      <Button variant="outline" onclick={() => exportRows('csv')} disabled={exporting}
+    <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+      <Button variant="outline" class="min-h-10 min-w-0 px-2 sm:px-4" onclick={() => exportRows('csv')} disabled={exporting}
         >CSV выборки</Button
-      ><Button variant="outline" onclick={() => exportRows('json')} disabled={exporting}
+      ><Button variant="outline" class="min-h-10 min-w-0 px-2 sm:px-4" onclick={() => exportRows('json')} disabled={exporting}
         >JSON выборки</Button
       >
     </div>
-    <EventTable {rows} />
+    <div class="activity-feed min-w-0">
+      <EventTable {rows} />
+    </div>
   {/if}
 </div>
+
+<style>
+  .activity-explorer {
+    container-type: inline-size;
+  }
+
+  .filter-field {
+    display: grid;
+    min-width: 0;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.25;
+    font-weight: 500;
+  }
+
+  .filter-date-field {
+    grid-column: span 2 / span 2;
+  }
+
+  @container (min-width: 20rem) {
+    .filter-date-field {
+      grid-column: span 1 / span 1;
+    }
+  }
+
+  .filter-control {
+    min-width: 0;
+    width: 100%;
+    min-height: 2.5rem;
+    border: 1px solid var(--input);
+    border-radius: var(--radius);
+    background: var(--background);
+    padding: 0.375rem 0.5rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+  }
+
+  .filter-control:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 639px) {
+    .activity-groups :global(section) {
+      padding: 0.75rem;
+    }
+
+    .activity-feed :global(th),
+    .activity-feed :global(td) {
+      padding: 0.5rem;
+    }
+
+    .activity-feed :global(section + section) {
+      margin-top: 0.75rem;
+    }
+  }
+</style>

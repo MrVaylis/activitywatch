@@ -115,3 +115,9 @@
 ::selection {
   background: color-mix(in oklab, var(--primary) 22%, transparent);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  #workspace-navigation {
+    transition: none;
+  }
+}

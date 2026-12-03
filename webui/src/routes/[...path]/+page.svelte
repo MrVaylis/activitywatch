@@ -17,6 +17,7 @@
   import ActivityExplorer from '$lib/components/activity-explorer.svelte';
   import BucketsPanel from '$lib/components/buckets-panel.svelte';
   import TrendsPanel from '$lib/components/trends-panel.svelte';
+  import AppearanceSettings from '$lib/components/appearance-settings.svelte';
   import { api } from '$lib/api';
   import { RequestState } from '$lib/api/request-state.svelte';
   import type { ActivityEvent, BucketMetadata, ServerInfo } from '$lib/api/types';
@@ -74,25 +75,24 @@
 </script>
 
 {#if route.kind === 'home'}
-  <div class="space-y-7">
+  <div class="space-y-5 sm:space-y-7">
     <section
-      class="relative overflow-hidden rounded-3xl border border-border bg-card px-6 py-7 shadow-sm sm:px-8 sm:py-9"
+      class="relative overflow-hidden rounded-2xl border border-border bg-card px-4 py-5 shadow-sm sm:rounded-3xl sm:px-8 sm:py-9"
     >
       <div
         class="pointer-events-none absolute -right-12 -top-24 size-72 rounded-full bg-primary/10 blur-3xl"
       ></div>
-      <div class="relative flex flex-col justify-between gap-6 md:flex-row md:items-end">
+      <div class="relative flex flex-col justify-between gap-4 md:flex-row md:items-end">
         <div class="max-w-2xl">
           <div class="flex flex-wrap items-center gap-2">
             <Badge variant="success">Синтетический профиль</Badge>
             <span class="text-[11px] text-muted-foreground">04 ноября 2024 · UTC</span>
           </div>
-          <h1 class="mt-5 text-3xl font-semibold tracking-tight sm:text-[38px]">
+          <h1 class="mt-4 text-2xl font-semibold leading-tight tracking-tight sm:text-[38px]">
             Ваша активность, в фокусе
           </h1>
-          <p class="mt-3 max-w-xl text-sm leading-6 text-muted-foreground">
-            Автономная оболочка ActivityWatch. Сейчас отображается детерминированный
-            демонстрационный набор.
+          <p class="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
+            Локальный обзор событий и времени в приложениях на демонстрационных данных.
           </p>
         </div>
         <a
@@ -120,42 +120,42 @@
       </Card>
     {/if}
 
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <Card class="p-5">
+    <div class="grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4">
+      <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
-          <span class="text-xs font-medium">Источники данных</span><Database size={17} />
+          <span class="text-xs font-medium">Источники данных</span><Database size={17} class="shrink-0" />
         </div>
-        <p class="mt-4 text-3xl font-semibold tracking-tight">
+        <p class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           {bucketsState.status === 'success' ? bucketList.length : '—'}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground">Synthetic buckets</p>
+        <p class="mt-1 text-[11px] text-muted-foreground">Тестовые источники</p>
       </Card>
-      <Card class="p-5">
+      <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
-          <span class="text-xs font-medium">Зафиксировано</span><Clock3 size={17} />
+          <span class="text-xs font-medium">Время</span><Clock3 size={17} class="shrink-0" />
         </div>
-        <p class="mt-4 text-3xl font-semibold tracking-tight">
+        <p class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           {eventsState.status === 'success' ? formatDuration(totalSeconds) : '—'}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground">Сумма длительностей fixture events</p>
+        <p class="mt-1 text-[11px] text-muted-foreground">Сумма длительностей</p>
       </Card>
-      <Card class="p-5">
+      <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
-          <span class="text-xs font-medium">События</span><Activity size={17} />
+          <span class="text-xs font-medium">События</span><Activity size={17} class="shrink-0" />
         </div>
-        <p class="mt-4 text-3xl font-semibold tracking-tight">
+        <p class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           {eventsState.status === 'success' ? (eventsState.data?.length ?? 0) : '—'}
         </p>
         <p class="mt-1 text-[11px] text-muted-foreground">В демонстрационном интервале</p>
       </Card>
-      <Card class="p-5">
+      <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
-          <span class="text-xs font-medium">Профиль</span><Sparkles size={17} />
+          <span class="text-xs font-medium">Профиль</span><Sparkles size={17} class="shrink-0" />
         </div>
-        <p class="mt-4 text-xl font-semibold tracking-tight">
+        <p class="mt-3 text-base font-semibold tracking-tight sm:text-xl">
           {infoState.status === 'success' ? (infoState.data?.version ?? 'fixture') : '—'}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground">Изолированный transport</p>
+        <p class="mt-1 text-[11px] text-muted-foreground">Изолированный режим</p>
       </Card>
     </div>
 
@@ -239,32 +239,36 @@
 {:else if route.kind === 'settings'}
   <div class="space-y-6">
     <div>
-      <Badge variant="muted">ROUTE SCAFFOLD</Badge>
       <h1 class="mt-3 text-3xl font-semibold tracking-tight">Настройки</h1>
       <p class="mt-2 text-sm text-muted-foreground">
-        Сохранены legacy deep links для всех шести групп настроек.
+        Параметры локального интерфейса. Остальные настройки профиля переносятся поэтапно.
       </p>
     </div>
     <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {#each settingsGroups as group}
         <a
           href={`/settings/${group.id}`}
-          class="rounded-2xl border border-border bg-card p-5 transition hover:border-primary/40 hover:bg-accent/50"
+          aria-current={route.params?.group === group.id ? 'page' : undefined}
+          class="rounded-xl border border-border bg-card p-4 transition hover:border-primary/40 hover:bg-accent/50 aria-[current=page]:border-primary aria-[current=page]:bg-primary/5"
           ><p class="text-sm font-semibold">{group.label}</p>
-          <p class="mt-1 text-xs text-muted-foreground">/settings/{group.id}</p></a
+          <p class="mt-1 text-xs text-muted-foreground">{group.id === 'appearance' ? 'Цветовая тема' : 'В разработке'}</p></a
         >
       {/each}
     </div>
-    <Card class="p-5"
-      ><p class="text-sm font-medium">
-        Раздел «{settingsGroups.find((group) => group.id === route.params?.group)?.label ??
-          'Общие'}»
-      </p>
-      <p class="mt-2 text-sm leading-6 text-muted-foreground">
-        Маршрут и оболочка готовы. Перенос чтения/записи настроек и legacy-поведения относится к
-        следующим вертикальным срезам.
-      </p></Card
-    >
+    {#if route.params?.group === 'appearance'}
+      <AppearanceSettings />
+    {:else}
+      <Card class="p-5">
+        <p class="text-sm font-medium">
+          Раздел «{settingsGroups.find((group) => group.id === route.params?.group)?.label ??
+            'Общие'}»
+        </p>
+        <p class="mt-2 text-sm leading-6 text-muted-foreground">
+          Маршрут и оболочка готовы. Перенос чтения/записи настроек и legacy-поведения относится к
+          следующим вертикальным срезам.
+        </p>
+      </Card>
+    {/if}
   </div>
 {:else if route.kind === 'category-builder'}
   <div class="space-y-5">

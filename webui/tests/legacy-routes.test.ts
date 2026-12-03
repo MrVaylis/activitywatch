@@ -43,6 +43,7 @@ describe('legacy route inventory', () => {
 
     for (const group of groups) {
       expect(resolveLegacyRoute(`/settings/${group}`).kind).toBe('settings');
+      expect(resolveLegacyRoute(`/settings/${group}`).implemented).toBe(group === 'appearance');
     }
 
     const legacyBuilder = resolveLegacyRoute('/settings/category-builder');

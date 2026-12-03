@@ -1,22 +1,65 @@
 <script lang="ts">
-  import { onMount, tick, type Snippet } from 'svelte';
+  import { onMount, setContext, tick, type Snippet } from 'svelte';
+  import { assets } from '$app/paths';
   import { page } from '$app/state';
-  import { Activity, Command, Menu, Moon, PanelLeftClose, Sun } from '@lucide/svelte';
+  import { Command, Menu, Moon, PanelLeftClose, Sun } from '@lucide/svelte';
   import { navigationGroups } from '$lib/navigation';
   import { resolveLegacyRoute } from '$lib/navigation/legacy-routes';
   import Button from '$lib/components/ui/button.svelte';
   import Badge from '$lib/components/ui/badge.svelte';
+  import {
+    parseThemePreference,
+    resolveTheme,
+    themeContextKey,
+    themeStorageKey,
+    type ThemePreference,
+    type ThemeSettings,
+  } from '$lib/theme';
 
   let { children }: { children: Snippet } = $props();
   let mobileOpen = $state(false);
   let navigationPanel: HTMLDivElement;
-  let theme = $state<'light' | 'dark'>('light');
+  let themePreference = $state<ThemePreference>('system');
+  let systemDark = $state(false);
+  let theme = $derived(resolveTheme(themePreference, systemDark));
   let pathname = $derived(page.url.pathname);
   let currentRoute = $derived(resolveLegacyRoute(pathname));
 
+  setContext<ThemeSettings>(themeContextKey, {
+    get preference() {
+      return themePreference;
+    },
+    get effective() {
+      return theme;
+    },
+    setPreference: setThemePreference,
+  });
+
   onMount(() => {
-    theme = localStorage.getItem('aw-webui-theme') === 'dark' ? 'dark' : 'light';
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const system = window.matchMedia('(prefers-color-scheme: dark)');
+    systemDark = system.matches;
+    try {
+      themePreference = parseThemePreference(localStorage.getItem(themeStorageKey));
+    } catch {
+      themePreference = 'system';
+    }
+    applyTheme();
+    function updateSystem(event: MediaQueryListEvent): void {
+      systemDark = event.matches;
+      applyTheme();
+    }
+    function updateStoredTheme(event: StorageEvent): void {
+      if (event.key !== themeStorageKey && event.key !== null) return;
+      try {
+        if (event.storageArea !== localStorage) return;
+      } catch {
+        return;
+      }
+      themePreference = parseThemePreference(event.newValue);
+      applyTheme();
+    }
+    system.addEventListener('change', updateSystem);
+    window.addEventListener('storage', updateStoredTheme);
 
     const desktop = window.matchMedia('(min-width: 64rem)');
     function closeOnDesktop(event: MediaQueryListEvent): void {
@@ -27,7 +70,11 @@
       }
     }
     desktop.addEventListener('change', closeOnDesktop);
-    return () => desktop.removeEventListener('change', closeOnDesktop);
+    return () => {
+      desktop.removeEventListener('change', closeOnDesktop);
+      system.removeEventListener('change', updateSystem);
+      window.removeEventListener('storage', updateStoredTheme);
+    };
   });
 
   async function openMobileMenu(): Promise<void> {
@@ -62,10 +109,27 @@
     }
   }
 
+  function applyTheme(): void {
+    const dark = resolveTheme(themePreference, systemDark) === 'dark';
+    document.documentElement.classList.toggle('dark', dark);
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute(
+      'content',
+      dark ? '#111827' : '#f4f6fa',
+    );
+  }
+
+  function setThemePreference(preference: ThemePreference): void {
+    themePreference = preference;
+    try {
+      localStorage.setItem(themeStorageKey, preference);
+    } catch {
+      // Выбранный режим продолжает работать в текущей вкладке.
+    }
+    applyTheme();
+  }
+
   function toggleTheme(): void {
-    theme = theme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem('aw-webui-theme', theme);
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    setThemePreference(theme === 'dark' ? 'light' : 'dark');
   }
 
   function isActive(href: string): boolean {
@@ -103,11 +167,7 @@
       class="flex h-[76px] shrink-0 items-center justify-between gap-1 border-b border-border px-3 lg:px-5"
     >
       <a href="/home" class="flex min-w-0 items-center gap-2 lg:gap-3" onclick={closeMobileMenu}>
-        <span
-          class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm"
-        >
-          <Activity size={21} strokeWidth={2.3} />
-        </span>
+        <img src={`${assets}/favicon.svg`} alt="" width="40" height="40" class="size-10 shrink-0" />
         <span class="flex flex-col leading-tight">
           <span class="text-[15px] font-bold tracking-tight">ActivityWatch</span>
           <span
@@ -190,7 +250,7 @@
 
   <div class="min-h-screen lg:pl-[264px]" inert={mobileOpen}>
     <header
-      class="sticky top-0 z-30 flex h-[76px] items-center justify-between border-b border-border bg-background/90 px-4 backdrop-blur-xl sm:px-7"
+      class="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-border bg-background/90 px-3 backdrop-blur-xl sm:h-[76px] sm:px-7"
     >
       <div class="flex min-w-0 items-center gap-3">
         <Button
@@ -206,34 +266,37 @@
           <Menu size={19} />
         </Button>
         <div class="min-w-0">
-          <div class="flex items-center gap-2 text-[11px] text-muted-foreground">
-            <span>Workspace</span>
-            <span>/</span>
-            <span class="truncate text-foreground">{currentRoute.title}</span>
+          <div class="flex items-center gap-2 text-xs text-muted-foreground">
+            <span class="hidden sm:inline">Workspace</span>
+            <span class="hidden sm:inline">/</span>
+            <span class="truncate font-semibold text-foreground sm:font-medium">{currentRoute.title}</span>
           </div>
-          <p class="mt-1 truncate text-[12px] text-muted-foreground">
-            Локальная аналитика активности
+          <p class="mt-1 truncate text-[11px] text-muted-foreground sm:text-xs">
+            <span class="sm:hidden">Локальная аналитика</span>
+            <span class="hidden sm:inline">Локальная аналитика активности</span>
           </p>
         </div>
       </div>
       <div class="flex shrink-0 items-center gap-2 sm:gap-3">
         <Badge variant="outline" class="hidden sm:inline-flex">SYNTHETIC DATA</Badge>
-        <Button variant="ghost" size="icon" aria-label="Переключить тему" onclick={toggleTheme}>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Переключить тему"
+          aria-pressed={theme === 'dark'}
+          onclick={toggleTheme}
+        >
           {#if theme === 'dark'}
             <Sun size={17} />
           {:else}
             <Moon size={17} />
           {/if}
         </Button>
-        <div
-          class="hidden size-8 items-center justify-center rounded-full border border-border bg-card text-[11px] font-semibold sm:flex"
-        >
-          AW
-        </div>
+        <img src={`${assets}/favicon.svg`} alt="" width="32" height="32" class="hidden size-8 sm:block" />
       </div>
     </header>
 
-    <main class="mx-auto w-full min-w-0 max-w-[1440px] px-4 py-7 [overflow-wrap:anywhere] sm:px-7 sm:py-9">
+    <main class="mx-auto w-full min-w-0 max-w-[1440px] px-4 py-5 [overflow-wrap:anywhere] sm:px-7 sm:py-9">
       {@render children()}
     </main>
   </div>

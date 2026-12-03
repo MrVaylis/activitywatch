@@ -125,7 +125,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
   }
   if (first === 'settings' && (second === undefined || settingsGroups.has(second))) {
     const group = second ?? 'general';
-    return route('settings', 'Настройки', 'Параметры интерфейса и локального профиля', false, {
+    return route('settings', 'Настройки', 'Параметры интерфейса и локального профиля', group === 'appearance', {
       group,
     });
   }
