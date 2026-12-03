@@ -285,7 +285,11 @@ class Server:
         self.log = (self.root / "server-console.log").open("xb")
         self.started = time.monotonic()
         try:
-            self.proc = subprocess.Popen(self.command, cwd=self.root, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+            self.proc = subprocess.Popen(
+                self.command, cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+                stdout=self.log, stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
             self.tree = ProcessTree(self.psutil, [self.proc.pid])
             self.processes()
             self.thread = threading.Thread(target=self.monitor, name="baseline-monitor", daemon=True)

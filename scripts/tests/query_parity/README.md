@@ -23,12 +23,17 @@ no overlap after `union_no_overlap`/`period_union`/`flood`, duration conservatio
 
 ## Running
 
-Both servers start on free ephemeral ports with `--testing` and a temporary
-`HOME`, so a running ActivityWatch install is never touched.
+Both servers start with the explicit `testing` profile on ephemeral loopback
+ports. The harness replaces inherited ActivityWatch storage settings, uses
+temporary paths on Windows and Unix, checks listener ownership with `psutil`,
+and rejects an unexpected profile before sending synthetic events. Windows
+children are launched without an extra console window. HTTP requests disable
+environment proxies and redirects. A command override must directly launch the
+server process (without a detached wrapper).
 
 ```sh
 cargo build --release --bin aw-server --manifest-path aw-server-rust/Cargo.toml
-pip install ./aw-core ./aw-client ./aw-server pytest requests
+pip install ./aw-core ./aw-client ./aw-server pytest requests psutil
 make test-query-parity
 ```
 
