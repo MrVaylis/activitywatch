@@ -8,7 +8,7 @@
   let { rows, label = 'События' }: { rows: EventRow[]; label?: string } = $props();
   let limit = $state(50);
   let selected = $state<EventRow | null>(null);
-  let detailHeading: HTMLHeadingElement;
+  let detailHeading = $state<HTMLHeadingElement>();
   let selectedTrigger: HTMLButtonElement | null = null;
 
   $effect(() => {
@@ -117,7 +117,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h2
         bind:this={detailHeading}
-        tabindex={-1}
+        tabindex="-1"
         class="min-w-0 font-semibold [overflow-wrap:anywhere]"
       >
         Исходное событие {selected.bucket.id} / {selected.event.id ?? '—'}
