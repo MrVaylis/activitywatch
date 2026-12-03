@@ -12,6 +12,7 @@
     Timer,
   } from '@lucide/svelte';
   import Badge from '$lib/components/ui/badge.svelte';
+  import Button from '$lib/components/ui/button.svelte';
   import Card from '$lib/components/ui/card.svelte';
   import ActivityExplorer from '$lib/components/activity-explorer.svelte';
   import BucketsPanel from '$lib/components/buckets-panel.svelte';
@@ -32,6 +33,26 @@
   let totalSeconds = $derived(
     (eventsState.data ?? []).reduce((total, event) => total + event.duration, 0),
   );
+  let homePending = $derived(
+    [infoState.status, bucketsState.status, eventsState.status].some(
+      (status) => status === 'idle' || status === 'loading',
+    ),
+  );
+  let homeFailed = $derived(
+    [infoState.status, bucketsState.status, eventsState.status].some((status) => status === 'error'),
+  );
+
+  function loadHome(retryFailedOnly = false): void {
+    if (!retryFailedOnly || infoState.status === 'error') {
+      void infoState.load((signal) => api.getInfo(signal));
+    }
+    if (!retryFailedOnly || bucketsState.status === 'error') {
+      void bucketsState.load((signal) => api.getBuckets(signal));
+    }
+    if (!retryFailedOnly || eventsState.status === 'error') {
+      void eventsState.load((signal) => api.getEvents('fixture-window', {}, signal));
+    }
+  }
 
   $effect(() => {
     if (route.redirectTo) {
@@ -39,9 +60,7 @@
       return;
     }
     if (route.kind !== 'home') return;
-    void infoState.load((signal) => api.getInfo(signal));
-    void bucketsState.load((signal) => api.getBuckets(signal));
-    void eventsState.load((signal) => api.getEvents('fixture-window', {}, signal));
+    loadHome();
     return () => {
       infoState.cancel();
       bucketsState.cancel();
@@ -85,10 +104,20 @@
       </div>
     </section>
 
-    {#if infoState.status === 'error'}
-      <Card class="border-red-500/30 p-4 text-sm text-red-600"
-        >Ошибка загрузки синтетического профиля. {infoState.error}</Card
-      >
+    {#if homePending}
+      <Card class="p-4 text-sm text-muted-foreground" role="status">Загрузка синтетических данных…</Card>
+    {/if}
+    {#if homeFailed}
+      <Card class="space-y-3 border-red-500/30 p-4 text-sm">
+        <div class="space-y-1 text-red-600 dark:text-red-400" role="alert">
+          {#if infoState.status === 'error'}
+            <p>Ошибка загрузки синтетического профиля. {infoState.error}</p>
+          {/if}
+          {#if bucketsState.status === 'error'}<p>Не удалось загрузить источники данных.</p>{/if}
+          {#if eventsState.status === 'error'}<p>Не удалось загрузить события.</p>{/if}
+        </div>
+        <Button variant="outline" onclick={() => loadHome(true)}>Повторить загрузку</Button>
+      </Card>
     {/if}
 
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -96,21 +125,27 @@
         <div class="flex items-center justify-between text-muted-foreground">
           <span class="text-xs font-medium">Источники данных</span><Database size={17} />
         </div>
-        <p class="mt-4 text-3xl font-semibold tracking-tight">{bucketList.length}</p>
+        <p class="mt-4 text-3xl font-semibold tracking-tight">
+          {bucketsState.status === 'success' ? bucketList.length : '—'}
+        </p>
         <p class="mt-1 text-[11px] text-muted-foreground">Synthetic buckets</p>
       </Card>
       <Card class="p-5">
         <div class="flex items-center justify-between text-muted-foreground">
           <span class="text-xs font-medium">Зафиксировано</span><Clock3 size={17} />
         </div>
-        <p class="mt-4 text-3xl font-semibold tracking-tight">{formatDuration(totalSeconds)}</p>
+        <p class="mt-4 text-3xl font-semibold tracking-tight">
+          {eventsState.status === 'success' ? formatDuration(totalSeconds) : '—'}
+        </p>
         <p class="mt-1 text-[11px] text-muted-foreground">Сумма длительностей fixture events</p>
       </Card>
       <Card class="p-5">
         <div class="flex items-center justify-between text-muted-foreground">
           <span class="text-xs font-medium">События</span><Activity size={17} />
         </div>
-        <p class="mt-4 text-3xl font-semibold tracking-tight">{eventsState.data?.length ?? '—'}</p>
+        <p class="mt-4 text-3xl font-semibold tracking-tight">
+          {eventsState.status === 'success' ? (eventsState.data?.length ?? 0) : '—'}
+        </p>
         <p class="mt-1 text-[11px] text-muted-foreground">В демонстрационном интервале</p>
       </Card>
       <Card class="p-5">
@@ -118,7 +153,7 @@
           <span class="text-xs font-medium">Профиль</span><Sparkles size={17} />
         </div>
         <p class="mt-4 text-xl font-semibold tracking-tight">
-          {infoState.data?.version ?? 'fixture'}
+          {infoState.status === 'success' ? (infoState.data?.version ?? 'fixture') : '—'}
         </p>
         <p class="mt-1 text-[11px] text-muted-foreground">Изолированный transport</p>
       </Card>
@@ -138,24 +173,29 @@
           >
         </div>
         <div class="mt-5 space-y-4">
-          {#each (eventsState.data ?? []).slice(0, 4) as event (event.id)}
-            <div class="flex items-start gap-3">
-              <span class="mt-1.5 size-2 rounded-full bg-primary/70"></span>
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <p class="truncate text-sm font-medium">{eventValue(event, 'app')}</p>
-                  <span class="text-[11px] tabular-nums text-muted-foreground"
-                    >{formatDuration(event.duration)}</span
-                  >
+          {#if eventsState.status === 'success'}
+            {#each (eventsState.data ?? []).slice(0, 4) as event (event.id)}
+              <div class="flex items-start gap-3">
+                <span class="mt-1.5 size-2 shrink-0 rounded-full bg-primary/70"></span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <p class="min-w-0 text-sm font-medium">{eventValue(event, 'app')}</p>
+                    <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                      >{formatDuration(event.duration)}</span
+                    >
+                  </div>
+                  <p class="mt-0.5 text-xs text-muted-foreground">
+                    {eventValue(event, 'title')}
+                  </p>
                 </div>
-                <p class="mt-0.5 truncate text-xs text-muted-foreground">
-                  {eventValue(event, 'title')}
-                </p>
               </div>
-            </div>
-          {/each}
-          {#if eventsState.status === 'loading' && !eventsState.data}
-            <p class="text-sm text-muted-foreground">Загрузка fixture…</p>
+            {:else}
+              <p class="text-sm text-muted-foreground" role="status">В выборке нет событий.</p>
+            {/each}
+          {:else if eventsState.status === 'error'}
+            <p class="text-sm text-muted-foreground">Не удалось загрузить события.</p>
+          {:else}
+            <p class="text-sm text-muted-foreground">Загрузка событий…</p>
           {/if}
         </div>
       </Card>

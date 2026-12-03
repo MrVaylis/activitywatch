@@ -1,5 +1,7 @@
 @import 'tailwindcss';
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -72,7 +74,7 @@
   }
 
   html {
-    min-width: 320px;
+    scroll-padding-top: 5.5rem;
     background: var(--background);
   }
 
@@ -94,6 +96,19 @@
   input,
   select {
     font: inherit;
+  }
+
+  label,
+  input,
+  select,
+  textarea {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 }
 

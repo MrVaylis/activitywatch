@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { Activity, Command, Menu, Moon, PanelLeftClose, Sun } from '@lucide/svelte';
   import { navigationGroups } from '$lib/navigation';
@@ -9,6 +9,7 @@
 
   let { children }: { children: Snippet } = $props();
   let mobileOpen = $state(false);
+  let navigationPanel: HTMLDivElement;
   let theme = $state<'light' | 'dark'>('light');
   let pathname = $derived(page.url.pathname);
   let currentRoute = $derived(resolveLegacyRoute(pathname));
@@ -16,7 +17,50 @@
   onMount(() => {
     theme = localStorage.getItem('aw-webui-theme') === 'dark' ? 'dark' : 'light';
     document.documentElement.classList.toggle('dark', theme === 'dark');
+
+    const desktop = window.matchMedia('(min-width: 64rem)');
+    function closeOnDesktop(event: MediaQueryListEvent): void {
+      if (!event.matches || !mobileOpen) return;
+      mobileOpen = false;
+      if (document.activeElement?.id === 'workspace-menu-close') {
+        navigationPanel.querySelector<HTMLElement>('a[href]')?.focus();
+      }
+    }
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
   });
+
+  async function openMobileMenu(): Promise<void> {
+    mobileOpen = true;
+    await tick();
+    document.getElementById('workspace-menu-close')?.focus();
+  }
+
+  async function closeMobileMenu(): Promise<void> {
+    if (!mobileOpen) return;
+    mobileOpen = false;
+    await tick();
+    document.getElementById('workspace-menu-toggle')?.focus();
+  }
+
+  function handleMenuKeydown(event: KeyboardEvent): void {
+    if (!mobileOpen) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      void closeMobileMenu();
+    } else if (event.key === 'Tab') {
+      const controls = navigationPanel.querySelectorAll<HTMLElement>('a[href], button:not([disabled])');
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+  }
 
   function toggleTheme(): void {
     theme = theme === 'dark' ? 'light' : 'dark';
@@ -32,24 +76,35 @@
   }
 </script>
 
+<svelte:window onkeydown={handleMenuKeydown} />
+
 <div class="min-h-screen bg-background">
   {#if mobileOpen}
     <button
       class="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[2px] lg:hidden"
       aria-label="Закрыть меню"
-      onclick={() => (mobileOpen = false)}
+      tabindex={-1}
+      onclick={closeMobileMenu}
     ></button>
   {/if}
 
-  <aside
-    class="fixed inset-y-0 left-0 z-50 flex w-[264px] flex-col border-r border-border bg-card transition-transform duration-200 lg:translate-x-0"
+  <div
+    bind:this={navigationPanel}
+    id="workspace-navigation"
+    role={mobileOpen ? 'dialog' : 'complementary'}
+    aria-label="Навигация"
+    aria-modal={mobileOpen ? true : undefined}
+    class="fixed inset-y-0 left-0 z-50 flex w-[264px] max-w-full flex-col border-r border-border bg-card transition-transform duration-200 lg:visible lg:translate-x-0"
+    class:invisible={!mobileOpen}
     class:translate-x-0={mobileOpen}
     class:-translate-x-full={!mobileOpen}
   >
-    <div class="flex h-[76px] items-center justify-between border-b border-border px-5">
-      <a href="/home" class="flex items-center gap-3" onclick={() => (mobileOpen = false)}>
+    <div
+      class="flex h-[76px] shrink-0 items-center justify-between gap-1 border-b border-border px-3 lg:px-5"
+    >
+      <a href="/home" class="flex min-w-0 items-center gap-2 lg:gap-3" onclick={closeMobileMenu}>
         <span
-          class="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm"
+          class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm"
         >
           <Activity size={21} strokeWidth={2.3} />
         </span>
@@ -62,11 +117,12 @@
         </span>
       </a>
       <Button
+        id="workspace-menu-close"
         variant="ghost"
         size="icon"
         class="lg:hidden"
         aria-label="Закрыть меню"
-        onclick={() => (mobileOpen = false)}
+        onclick={closeMobileMenu}
       >
         <PanelLeftClose size={17} />
       </Button>
@@ -105,7 +161,7 @@
                 class:bg-accent={isActive(item.href)}
                 class:text-foreground={isActive(item.href)}
                 class:shadow-sm={isActive(item.href)}
-                onclick={() => (mobileOpen = false)}
+                onclick={closeMobileMenu}
               >
                 <Icon size={17} strokeWidth={1.8} class="shrink-0" />
                 <span class="truncate">{item.label}</span>
@@ -130,19 +186,22 @@
         </p>
       </div>
     </div>
-  </aside>
+  </div>
 
-  <div class="min-h-screen lg:pl-[264px]">
+  <div class="min-h-screen lg:pl-[264px]" inert={mobileOpen}>
     <header
       class="sticky top-0 z-30 flex h-[76px] items-center justify-between border-b border-border bg-background/90 px-4 backdrop-blur-xl sm:px-7"
     >
       <div class="flex min-w-0 items-center gap-3">
         <Button
+          id="workspace-menu-toggle"
           variant="ghost"
           size="icon"
           class="lg:hidden"
           aria-label="Открыть меню"
-          onclick={() => (mobileOpen = true)}
+          aria-expanded={mobileOpen}
+          aria-controls="workspace-navigation"
+          onclick={openMobileMenu}
         >
           <Menu size={19} />
         </Button>
@@ -174,7 +233,7 @@
       </div>
     </header>
 
-    <main class="mx-auto w-full max-w-[1440px] px-4 py-7 sm:px-7 sm:py-9">
+    <main class="mx-auto w-full min-w-0 max-w-[1440px] px-4 py-7 [overflow-wrap:anywhere] sm:px-7 sm:py-9">
       {@render children()}
     </main>
   </div>

@@ -325,7 +325,7 @@
   {/if}
 
   <Card class="space-y-4 p-4">
-    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <label class="grid gap-1 text-xs font-medium"
         >Период<select
           value={period}
@@ -346,7 +346,7 @@
             class="rounded-lg border border-input bg-background p-2 text-sm"
           /></label
         >
-        <div class="flex items-end gap-2">
+        <div class="flex flex-wrap items-end gap-2">
           <Button
             variant="outline"
             disabled={!!rangeState.error}
@@ -402,10 +402,10 @@
         {formatTimestamp(rangeState.range.start)} — {formatTimestamp(rangeState.range.end)} (правая граница
         исключена)
       </p>{/if}
-    {#if controlError || rangeState.error}<p role="alert" class="text-sm text-red-600">
+    {#if controlError || rangeState.error}<p role="alert" class="text-sm text-red-600 dark:text-red-400">
         {controlError || rangeState.error}
       </p>{/if}
-    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <label class="grid gap-1 text-xs font-medium"
         >Поиск по данным<input
           type="search"
@@ -463,7 +463,7 @@
         }}>Сбросить фильтры</Button
       >
     </div>
-    {#if selection.error}<p role="alert" class="text-sm text-red-600">
+    {#if selection.error}<p role="alert" class="text-sm text-red-600 dark:text-red-400">
         Ошибка фильтра: {selection.error}
       </p>{/if}
   </Card>
@@ -481,8 +481,8 @@
     <Card class="p-6 text-sm" role="status">Загрузка синтетических событий…</Card>
   {:else if request.status === 'error'}
     <Card class="space-y-3 p-5"
-      ><p role="alert" class="text-sm text-red-600">{request.error}</p>
-      <div class="flex gap-3">
+      ><p role="alert" class="text-sm text-red-600 dark:text-red-400">{request.error}</p>
+      <div class="flex flex-wrap gap-3">
         <Button variant="outline" onclick={reload}>Повторить</Button><a
           class="self-center text-sm text-primary underline"
           href="/buckets">К источникам</a
@@ -521,7 +521,7 @@
         </dl>
         <details>
           <summary class="cursor-pointer text-sm">Метаданные JSON</summary>
-          <pre class="mt-2 overflow-auto rounded-lg bg-muted p-3 text-xs">{JSON.stringify(
+          <pre class="mt-2 overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(
               selectedBucket.data,
               null,
               2,
@@ -529,7 +529,7 @@
         </details>
         <Button variant="outline" disabled={exporting} onclick={exportBucket}
           >{exporting ? 'Экспорт…' : 'JSON всего источника'}</Button
-        >{#if exportError}<p role="alert" class="text-sm text-red-600">{exportError}</p>{/if}</Card
+        >{#if exportError}<p role="alert" class="text-sm text-red-600 dark:text-red-400">{exportError}</p>{/if}</Card
       >
     {/if}
     {#if windowOnly && !buckets.some((bucket) => bucket.type === 'currentwindow' && (host === '@all' || bucket.hostname === host))}

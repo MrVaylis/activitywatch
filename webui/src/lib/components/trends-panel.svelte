@@ -82,7 +82,7 @@
     </p>
   </div>
 
-  <Card class="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5">
+  <Card class="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5">
     <label class="grid gap-1 text-xs font-medium">
       Период
       <select bind:value={period} class={fieldClass}>
@@ -142,7 +142,7 @@
     <Card class="p-5 text-sm" role="status">Загрузка синтетических событий…</Card>
   {:else if request.status === 'error'}
     <Card class="space-y-3 p-5">
-      <p class="text-sm text-red-600" role="alert">{request.error}</p>
+      <p class="text-sm text-red-600 dark:text-red-400" role="alert">{request.error}</p>
       <Button variant="outline" onclick={reload}>Повторить</Button>
     </Card>
   {:else if !devices.host}
