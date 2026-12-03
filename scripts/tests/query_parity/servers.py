@@ -69,6 +69,7 @@ class Server:
             + [a.format(tmp=self.tmpdir) for a in extra_args]
         )
         self.log = open(self.tmpdir / "server.log", "w+")
+        self._closed_logs: Optional[str] = None
         self.proc: Optional[subprocess.Popen] = None
         self.session = requests.Session()
 
@@ -87,28 +88,34 @@ class Server:
 
     def start(self, timeout: float = 60) -> None:
         assert self.port not in RESERVED_PORTS
-        self.proc = subprocess.Popen(
-            self.cmd, stdout=self.log, stderr=subprocess.STDOUT, env=self._env()
-        )
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                raise RuntimeError(f"{self.name} exited early:\n{self.logs()}")
-            try:
-                if self.session.get(f"{self.url}/api/0/info", timeout=1).ok:
-                    return
-            except requests.RequestException:
-                # Not listening yet, or accepted the connection but didn't
-                # answer within the poll timeout (ReadTimeout is not a
-                # ConnectionError): retry until the deadline.
-                pass
-            time.sleep(0.2)
-        self.stop()
-        raise RuntimeError(
-            f"{self.name} did not start within {timeout}s:\n{self.logs()}"
-        )
+        try:
+            self.proc = subprocess.Popen(
+                self.cmd, stdout=self.log, stderr=subprocess.STDOUT, env=self._env()
+            )
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if self.proc.poll() is not None:
+                    raise RuntimeError(f"{self.name} exited early:\n{self.logs()}")
+                try:
+                    if self.session.get(f"{self.url}/api/0/info", timeout=1).ok:
+                        return
+                except requests.RequestException:
+                    # Not listening yet, or accepted the connection but didn't
+                    # answer within the poll timeout (ReadTimeout is not a
+                    # ConnectionError): retry until the deadline.
+                    pass
+                time.sleep(0.2)
+            raise RuntimeError(
+                f"{self.name} did not start within {timeout}s:\n{self.logs()}"
+            )
+        except BaseException:
+            # Снимок журнала сделан до закрытия файла и удаления каталога.
+            self.stop()
+            raise
 
     def logs(self) -> str:
+        if self.log.closed:
+            return self._closed_logs or ""
         self.log.flush()
         return (self.tmpdir / "server.log").read_text(errors="replace")[-5000:]
 
@@ -120,8 +127,12 @@ class Server:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(5)
-        self.log.close()
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        try:
+            if not self.log.closed:
+                self._closed_logs = self.logs()
+        finally:
+            self.log.close()
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     # --- API helpers ---
 

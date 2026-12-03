@@ -2,6 +2,9 @@
 
 import sys
 from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
 
 from conftest import record_report
 from servers import Server
@@ -48,6 +51,33 @@ def test_start_retries_on_read_timeout():
         )
     finally:
         server.stop()
+
+
+def test_start_timeout_preserves_diagnostics_and_cleans_up():
+    server = Server("timeout", [], [])
+    server.log.write("synthetic startup diagnostics")
+    with patch("servers.subprocess.Popen") as popen:
+        popen.return_value.poll.return_value = None
+        with pytest.raises(RuntimeError, match="synthetic startup diagnostics"):
+            server.start(timeout=0)
+        popen.return_value.terminate.assert_called_once()
+        popen.return_value.wait.assert_called_once_with(10)
+    assert server.log.closed
+    assert not server.tmpdir.exists()
+    assert "synthetic startup diagnostics" in server.logs()
+
+
+def test_early_exit_preserves_diagnostics_and_cleans_up():
+    server = Server("early", [], [])
+    server.log.write("synthetic early exit")
+    with patch("servers.subprocess.Popen") as popen:
+        popen.return_value.poll.return_value = 1
+        with pytest.raises(RuntimeError, match="synthetic early exit"):
+            server.start()
+        popen.return_value.terminate.assert_not_called()
+    assert server.log.closed
+    assert not server.tmpdir.exists()
+    assert "synthetic early exit" in server.logs()
 
 
 def _report(when, outcome, nodeid):
