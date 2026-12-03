@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, setContext, tick, type Snippet } from 'svelte';
+  import { afterNavigate } from '$app/navigation';
   import { assets } from '$app/paths';
   import { page } from '$app/state';
   import { Command, Menu, Moon, PanelLeftClose, Sun } from '@lucide/svelte';
@@ -24,6 +25,10 @@
   let theme = $derived(resolveTheme(themePreference, systemDark));
   let pathname = $derived(page.url.pathname);
   let currentRoute = $derived(resolveLegacyRoute(pathname));
+
+  afterNavigate(() => {
+    if (mobileOpen) void closeMobileMenu();
+  });
 
   setContext<ThemeSettings>(themeContextKey, {
     get preference() {
@@ -88,6 +93,14 @@
     mobileOpen = false;
     await tick();
     document.getElementById('workspace-menu-toggle')?.focus();
+  }
+
+  function closeOnCurrentLink(event: MouseEvent): void {
+    if (!mobileOpen || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.currentTarget as HTMLAnchorElement;
+    if (link.pathname === page.url.pathname && link.search === page.url.search && link.hash === page.url.hash) {
+      void closeMobileMenu();
+    }
   }
 
   function handleMenuKeydown(event: KeyboardEvent): void {
@@ -158,7 +171,7 @@
     role={mobileOpen ? 'dialog' : 'complementary'}
     aria-label="Навигация"
     aria-modal={mobileOpen ? true : undefined}
-    class="fixed inset-y-0 left-0 z-50 flex w-[264px] max-w-full flex-col border-r border-border bg-card transition-transform duration-200 lg:visible lg:translate-x-0"
+    class="fixed inset-y-0 left-0 z-50 flex w-[264px] max-w-full flex-col border-r border-border bg-card lg:visible lg:translate-x-0"
     class:invisible={!mobileOpen}
     class:translate-x-0={mobileOpen}
     class:-translate-x-full={!mobileOpen}
@@ -166,7 +179,7 @@
     <div
       class="flex h-[76px] shrink-0 items-center justify-between gap-1 border-b border-border px-3 lg:px-5"
     >
-      <a href="/home" class="flex min-w-0 items-center gap-2 lg:gap-3" onclick={closeMobileMenu}>
+      <a href="/home" class="flex min-w-0 items-center gap-2 lg:gap-3" onclick={closeOnCurrentLink}>
         <img src={`${assets}/favicon.svg`} alt="" width="40" height="40" class="size-10 shrink-0" />
         <span class="flex flex-col leading-tight">
           <span class="text-[15px] font-bold tracking-tight">ActivityWatch</span>
@@ -221,7 +234,7 @@
                 class:bg-accent={isActive(item.href)}
                 class:text-foreground={isActive(item.href)}
                 class:shadow-sm={isActive(item.href)}
-                onclick={closeMobileMenu}
+                onclick={closeOnCurrentLink}
               >
                 <Icon size={17} strokeWidth={1.8} class="shrink-0" />
                 <span class="truncate">{item.label}</span>

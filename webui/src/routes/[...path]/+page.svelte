@@ -134,10 +134,10 @@
         <div class="flex items-center justify-between text-muted-foreground">
           <span class="text-xs font-medium">Время</span><Clock3 size={17} class="shrink-0" />
         </div>
-        <p class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
+        <p class="mt-3 text-xl font-semibold tracking-tight sm:text-3xl">
           {eventsState.status === 'success' ? formatDuration(totalSeconds) : '—'}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground">Сумма длительностей</p>
+        <p class="mt-1 text-[11px] text-muted-foreground">Сумма интервалов</p>
       </Card>
       <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
@@ -146,7 +146,7 @@
         <p class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           {eventsState.status === 'success' ? (eventsState.data?.length ?? 0) : '—'}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground">В демонстрационном интервале</p>
+        <p class="mt-1 text-[11px] text-muted-foreground">В тестовой выборке</p>
       </Card>
       <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
