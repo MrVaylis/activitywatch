@@ -1,19 +1,21 @@
 # ActivityWatch Web UI scaffold
 
-Автономный SvelteKit frontend для M6.1–M6.3; частичный функциональный срез M6.2/M6.5 на синтетических данных.
+Автономный SvelteKit 3 frontend для M6.1–M6.3; частичный функциональный срез M6.2/M6.5 на синтетических данных.
 
 ## Сборка и проверки
 
-Сборку и проверки, требующие сборки, выполнять в изолированном checkout на `trust-test` по [BUILD.md](../docs/migration/BUILD.md). Команды для WebUI:
+Сборку и проверки, требующие сборки, выполнять в изолированном checkout на `trust-test` по [BUILD.md](../docs/migration/BUILD.md). Требуются Bun 1.4+ и Node.js 22.17+.
 
 ```powershell
-bun install
+bun install --frozen-lockfile
 bun run check
 bun test
 bun run build
+bun run build:static
+bun run test:production
 ```
 
-`bun install` создаёт `bun.lock`. Dev и preview по умолчанию слушают только `127.0.0.1`.
+`bun run build` создаёт standalone-артефакт официального `@sveltejs/adapter-bun` в `build-bun/`. `bun run start` запускает его на `127.0.0.1` (порт по умолчанию 3000); порт можно задать переменной `PORT`. Dev и preview также по умолчанию слушают только loopback. `bun run build:static` создаёт независимый артефакт `build/` для встраивания в native runtime. Оба таргета используют одну кодовую базу и `bun.lock`.
 
 ## Текущий транспорт
 
@@ -25,7 +27,7 @@ API client содержит abort/latest-response guard по независим�
 
 Навигация сохраняет URL из legacy `route.ts`, включая activity deep links, bucket details, trends host, шесть settings groups и redirect `/settings/category-builder` → `/category-builder`. Неперенесённые экраны отображают явный scaffold state. Наличие маршрута не означает функциональный parity.
 
-Static adapter генерирует SPA fallback `200.html` для refresh/deep links. Production server должен отдельно настроить fallback только для известных UI routes и исключить API, отсутствующие assets и неизвестные методы согласно `docs/migration/ARCHITECTURE.md`.
+Standalone Bun server обслуживает известные UI routes и возвращает 404 для неизвестных API, assets и маршрутов. Static adapter генерирует SPA fallback `200.html` для refresh/deep links. При встраивании Axum должен отдельно ограничивать fallback известными UI routes, исключая API, отсутствующие assets и неизвестные методы согласно `docs/migration/ARCHITECTURE.md`. `bun run test:production` проверяет standalone HTTP-контракт на временном loopback-порту и обязательные файлы статического артефакта.
 
 Визуальная приёмка, browser matrix, accessibility, legacy golden/E2E, API runtime compatibility и native WebView acceptance остаются отдельными gates.
 

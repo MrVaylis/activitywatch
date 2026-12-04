@@ -1,10 +1,10 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { api } from '$lib/api';
-  import { RequestState } from '$lib/api/request-state.svelte';
-  import { loadDataset, type Dataset } from '$lib/activity/dataset';
-  import { categoryName, fixtureDate, formatDuration, selectRows } from '$lib/activity/model';
+  import { api } from '#lib/api/index.ts';
+  import { RequestState } from '#lib/api/request-state.svelte.ts';
+  import { loadDataset, type Dataset } from '#lib/activity/dataset.ts';
+  import { categoryName, fixtureDate, formatDuration, selectRows } from '#lib/activity/model.ts';
   import {
     groupTrendRows,
     trendDevices,
@@ -13,10 +13,10 @@
     trendRows,
     type TrendGrouping,
     type TrendPeriod,
-  } from '$lib/activity/trends';
-  import Badge from '$lib/components/ui/badge.svelte';
-  import Button from '$lib/components/ui/button.svelte';
-  import Card from '$lib/components/ui/card.svelte';
+  } from '#lib/activity/trends.ts';
+  import Badge from '#lib/components/ui/badge.svelte';
+  import Button from '#lib/components/ui/button.svelte';
+  import Card from '#lib/components/ui/card.svelte';
 
   let { requestedHost }: { requestedHost?: string } = $props();
   const request = new RequestState<Dataset>();
@@ -58,9 +58,9 @@
   }
 
   function changeHost(host: string): void {
-    const url = new URL(page.url);
+    const url = new URL(page.url.href);
     url.pathname = `/trends/${encodeURIComponent(host)}`;
-    void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+    void goto(url, { replace: true, reset: false });
   }
 
   function changeDate(input: HTMLInputElement): void {

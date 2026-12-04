@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { Group } from '$lib/activity/model';
-  import { formatDuration } from '$lib/activity/model';
-  import Card from '$lib/components/ui/card.svelte';
-  import Button from '$lib/components/ui/button.svelte';
+  import type { Group } from '#lib/activity/model.ts';
+  import { formatDuration } from '#lib/activity/model.ts';
+  import Card from '#lib/components/ui/card.svelte';
+  import Button from '#lib/components/ui/button.svelte';
 
   let {
     title,

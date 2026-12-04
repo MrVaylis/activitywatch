@@ -11,19 +11,19 @@
     Sparkles,
     Timer,
   } from '@lucide/svelte';
-  import Badge from '$lib/components/ui/badge.svelte';
-  import Button from '$lib/components/ui/button.svelte';
-  import Card from '$lib/components/ui/card.svelte';
-  import ActivityExplorer from '$lib/components/activity-explorer.svelte';
-  import BucketsPanel from '$lib/components/buckets-panel.svelte';
-  import TrendsPanel from '$lib/components/trends-panel.svelte';
-  import AppearanceSettings from '$lib/components/appearance-settings.svelte';
-  import { api } from '$lib/api';
-  import { RequestState } from '$lib/api/request-state.svelte';
-  import type { ActivityEvent, BucketMetadata, ServerInfo } from '$lib/api/types';
-  import { formatDuration } from '$lib/activity/model';
-  import { settingsGroups } from '$lib/navigation';
-  import { resolveLegacyRoute } from '$lib/navigation/legacy-routes';
+  import Badge from '#lib/components/ui/badge.svelte';
+  import Button from '#lib/components/ui/button.svelte';
+  import Card from '#lib/components/ui/card.svelte';
+  import ActivityExplorer from '#lib/components/activity-explorer.svelte';
+  import BucketsPanel from '#lib/components/buckets-panel.svelte';
+  import TrendsPanel from '#lib/components/trends-panel.svelte';
+  import AppearanceSettings from '#lib/components/appearance-settings.svelte';
+  import { api } from '#lib/api/index.ts';
+  import { RequestState } from '#lib/api/request-state.svelte.ts';
+  import type { ActivityEvent, BucketMetadata, ServerInfo } from '#lib/api/types.ts';
+  import { formatDuration } from '#lib/activity/model.ts';
+  import { settingsGroups } from '#lib/navigation.ts';
+  import { resolveLegacyRoute } from '#lib/navigation/legacy-routes.ts';
 
   const infoState = new RequestState<ServerInfo>();
   const bucketsState = new RequestState<Record<string, BucketMetadata>>();
@@ -57,7 +57,7 @@
 
   $effect(() => {
     if (route.redirectTo) {
-      void goto(route.redirectTo + page.url.search, { replaceState: true });
+      void goto(route.redirectTo + page.url.search, { replace: true });
       return;
     }
     if (route.kind !== 'home') return;

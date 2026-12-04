@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount, setContext, tick, type Snippet } from 'svelte';
   import { afterNavigate } from '$app/navigation';
-  import { assets } from '$app/paths';
+  import { asset } from '$app/paths';
   import { page } from '$app/state';
   import { Command, Menu, Moon, PanelLeftClose, Sun } from '@lucide/svelte';
-  import { navigationGroups } from '$lib/navigation';
-  import { resolveLegacyRoute } from '$lib/navigation/legacy-routes';
-  import Button from '$lib/components/ui/button.svelte';
-  import Badge from '$lib/components/ui/badge.svelte';
+  import { navigationGroups } from '#lib/navigation.ts';
+  import { resolveLegacyRoute } from '#lib/navigation/legacy-routes.ts';
+  import Button from '#lib/components/ui/button.svelte';
+  import Badge from '#lib/components/ui/badge.svelte';
   import {
     parseThemePreference,
     resolveTheme,
@@ -15,7 +15,7 @@
     themeStorageKey,
     type ThemePreference,
     type ThemeSettings,
-  } from '$lib/theme';
+  } from '#lib/theme.ts';
 
   let { children }: { children: Snippet } = $props();
   let mobileOpen = $state(false);
@@ -180,7 +180,7 @@
       class="flex h-[76px] shrink-0 items-center justify-between gap-1 border-b border-border px-3 lg:px-5"
     >
       <a href="/home" class="flex min-w-0 items-center gap-2 lg:gap-3" onclick={closeOnCurrentLink}>
-        <img src={`${assets}/favicon.svg`} alt="" width="40" height="40" class="size-10 shrink-0" />
+        <img src={asset('favicon.svg')} alt="" width="40" height="40" class="size-10 shrink-0" />
         <span class="flex flex-col leading-tight">
           <span class="text-[15px] font-bold tracking-tight">ActivityWatch</span>
           <span
@@ -305,7 +305,7 @@
             <Moon size={17} />
           {/if}
         </Button>
-        <img src={`${assets}/favicon.svg`} alt="" width="32" height="32" class="hidden size-8 sm:block" />
+        <img src={asset('favicon.svg')} alt="" width="32" height="32" class="hidden size-8 sm:block" />
       </div>
     </header>
 

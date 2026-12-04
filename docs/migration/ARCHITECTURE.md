@@ -2,14 +2,14 @@
 
 ## A1. Стек и границы
 
-Утверждённые владельцем технологии: Svelte 5 с Runes, SvelteKit 2, TypeScript, Bun, shadcn-svelte; Rust, Axum, Tokio. Дополнительные решения ниже являются предложениями к реализации и проверке. Версии зависимостей закрепляются в lock-файлах, а совместимость проверяется на M1; здесь не фиксируются неподтверждённые номера релизов.
+Утверждённые владельцем технологии: Svelte 5 с Runes, SvelteKit 3, TypeScript, Bun, shadcn-svelte; Rust, Axum, Tokio. Дополнительные решения ниже являются предложениями к реализации и проверке. Версии зависимостей закрепляются в lock-файлах, а совместимость проверяется на M1; здесь не фиксируются неподтверждённые номера релизов.
 
 | Область | Решение |
 |---|---|
 | Ядро | Rust workspace, существующие aw-models, aw-query, aw-transform, aw-datastore, aw-sync и aw-client-rust как основа |
 | HTTP | Axum, Tokio, Tower, tower-http; проверка старого API до переключения |
 | SQLite | rusqlite и существующая модель хранения; отдельный исполнитель блокирующих операций и ограниченные очереди |
-| Web | SvelteKit adapter-static, strict TypeScript, Runes, shadcn-svelte; Tailwind как реализация дизайн-токенов |
+| Web | SvelteKit 3, adapter-bun для standalone WebUI и adapter-static для встраивания в native runtime, strict TypeScript, Runes, shadcn-svelte; Tailwind как реализация дизайн-токенов |
 | Инструменты | Cargo и Bun; детерминированные lock-файлы, явные версии Rust и Bun при ручной сборке на `trust-test` |
 | Интерфейсы | Serde, OpenAPI/JSON Schema и проверяемая генерация TypeScript-типов; сохранение произвольных полей событий |
 | Desktop | лёгкий нативный трей; Tauri 2 как опциональная оболочка, активная по запросу |
@@ -88,7 +88,7 @@ ActivityWatch/
 
 ## A5. Web UI и поставка
 
-Один `webui/` создаёт один артефакт `adapter-static`. Bun — инструментарий сборки. Axum обслуживает API и статические ресурсы на одном origin. HTML/fallback должен покрывать известные клиентские маршруты, но неизвестный API, отсутствующий asset и неподдерживаемый HTTP-метод получают корректный статус, а не HTML с 200. Сохранить `/pages/{name}` custom static directories с контролем доступа к корню, ограничения path traversal, legacy asset paths и навигацию. Хешированные assets immutable, HTML и manifest revalidate; версия API, UI и manifest связаны с коммитом релиза. Release без полной совместимой статики завершается ошибкой. Dev proxy и production server используют одни контракты. Сохранить Android JNI entrypoint (`aw-server/src/android/mod.rs` вызывает `build_rocket`) и Android WebView bridge, где они входят в действующий контракт; отдельный platform gate вместо предположения, что desktop smoke достаточен.
+Один `webui/` создаёт standalone-артефакт `adapter-bun` в `build-bun/` и статический артефакт `adapter-static` в `build/`. Standalone WebUI по умолчанию доступен только на loopback и использует синтетический fixture transport. Для основной native-поставки Axum обслуживает API и статические ресурсы из `build/` на одном origin. HTML/fallback должен покрывать известные клиентские маршруты, но неизвестный API, отсутствующий asset и неподдерживаемый HTTP-метод получают корректный статус, а не HTML с 200. Сохранить `/pages/{name}` custom static directories с контролем доступа к корню, ограничения path traversal, legacy asset paths и навигацию. Хешированные assets immutable, HTML и manifest revalidate; версия API, UI и manifest связаны с коммитом релиза. Release без полной совместимой статики завершается ошибкой. Dev proxy и production server используют одни контракты. Сохранить Android JNI entrypoint (`aw-server/src/android/mod.rs` вызывает `build_rocket`) и Android WebView bridge, где они входят в действующий контракт; отдельный platform gate вместо предположения, что desktop smoke достаточен.
 
 | URL-пространство | Владелец и правила |
 |---|---|

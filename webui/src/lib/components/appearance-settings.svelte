@@ -1,8 +1,8 @@
 <script lang="ts">
   import { getContext } from 'svelte';
   import { Monitor, Moon, Sun } from '@lucide/svelte';
-  import Card from '$lib/components/ui/card.svelte';
-  import { themeContextKey, type ThemePreference, type ThemeSettings } from '$lib/theme';
+  import Card from '#lib/components/ui/card.svelte';
+  import { themeContextKey, type ThemePreference, type ThemeSettings } from '#lib/theme.ts';
 
   const theme = getContext<ThemeSettings>(themeContextKey);
   const options = [

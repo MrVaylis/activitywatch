@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type BucketMetadata } from '$lib/api';
-  import { RequestState } from '$lib/api/request-state.svelte';
-  import { loadDataset } from '$lib/activity/dataset';
-  import { bucketExport, formatTimestamp } from '$lib/activity/model';
-  import { downloadFixture } from '$lib/activity/download';
-  import Button from '$lib/components/ui/button.svelte';
-  import Card from '$lib/components/ui/card.svelte';
-  import Badge from '$lib/components/ui/badge.svelte';
+  import { api, type BucketMetadata } from '#lib/api/index.ts';
+  import { RequestState } from '#lib/api/request-state.svelte.ts';
+  import { loadDataset } from '#lib/activity/dataset.ts';
+  import { bucketExport, formatTimestamp } from '#lib/activity/model.ts';
+  import { downloadFixture } from '#lib/activity/download.ts';
+  import Button from '#lib/components/ui/button.svelte';
+  import Card from '#lib/components/ui/card.svelte';
+  import Badge from '#lib/components/ui/badge.svelte';
 
   const request = new RequestState<Record<string, BucketMetadata>>();
   let groups = $derived.by(() => {

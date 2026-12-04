@@ -2,7 +2,7 @@
 
 Статус на 03.12.2026: M0–M7 находятся на разных стадиях незавершённой реализации; M8–M9 запланированы. [Текущие evidence и ограничения](baseline/STATUS.md). G0 открыт, G1 не допущен. Владелец продукта принимает результат каждого release gate. Контрольная точка исходников — `activitywatch@5a71603`, контрольная точка M0 до новых изменений — `3b9553f`.
 
-Цель: сохранить функциональность ActivityWatch и совместимость данных, полностью заменить Python/Qt и Rocket в основной поставке на Rust/Axum/Tokio, заменить Vue на Svelte 5/SvelteKit 2/TypeScript/Bun/shadcn-svelte, унифицировать конфигурацию, уменьшить память и нагрузку CPU. Переход проверяемый, с обратимыми контрольными точками. Метрики и правила допуска — [QUALITY-GATES.md](QUALITY-GATES.md); архитектура — [ARCHITECTURE.md](ARCHITECTURE.md); полнота модулей и функций — [COMPATIBILITY.md](COMPATIBILITY.md).
+Цель: сохранить функциональность ActivityWatch и совместимость данных, полностью заменить Python/Qt и Rocket в основной поставке на Rust/Axum/Tokio, заменить Vue на Svelte 5/SvelteKit 3/TypeScript/Bun/shadcn-svelte, унифицировать конфигурацию, уменьшить память и нагрузку CPU. Переход проверяемый, с обратимыми контрольными точками. Метрики и правила допуска — [QUALITY-GATES.md](QUALITY-GATES.md); архитектура — [ARCHITECTURE.md](ARCHITECTURE.md); полнота модулей и функций — [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## 1. Очерёдность и контрольные точки
 
@@ -114,7 +114,7 @@ flowchart TD
 
 ### M6 — SvelteKit frontend
 
-- [ ] M6.1 Создать единственный SvelteKit 2 проект на Svelte 5 Runes, strict TypeScript, Bun и shadcn-svelte; adapter-static, маршрутизация, дизайн-токены, themes, общие компоненты, API-клиент, schema generation, lint/format/type checks.
+- [ ] M6.1 Создать единственный SvelteKit 3 проект на Svelte 5 Runes, strict TypeScript, Bun и shadcn-svelte; adapter-bun для standalone, adapter-static для native-поставки, маршрутизация, дизайн-токены, themes, общие компоненты, API-клиент, schema generation, lint/format/type checks.
 - [ ] M6.2 Переносить вертикальными срезами: layout и navigation → dashboard → activity/reporting/categories → timeline/buckets/events → settings/import/export/diagnostics → все дополнительные экраны из M0. Для каждого среза сохранять route, действия, filters, deep links, empty/error/loading states, keyboard и мобильную раскладку.
 - [ ] M6.3 Реализовать единое состояние запросов: abort, latest-response guard, ограниченный кэш, очистка при смене профиля и данных. Покрыть race при смене даты/таймзоны/устройства/фильтров, reconnect, stale cache, browser back/forward.
 - [ ] M6.4 Оптимизировать графики и таблицы: серверная агрегация, виртуализация, lazy routes, downsampling с проверкой сумм/единиц, profiling render и heap. Canvas/SVG выбирать по измерениям. Сохранить доступные альтернативы и точные подписи графиков.
@@ -122,7 +122,7 @@ flowchart TD
 - [ ] M6.6 Проверить production assets, refresh deep links, 404 API/asset, offline/reload, mismatch версии, service worker/cache invalidation (если используется), CSP. Playwright Chromium/Firefox/WebKit + WebView2, axe и ручная keyboard/visual acceptance.
 - [ ] M6.7 Закрыть дополнительные подтверждённые маршруты `/trends`, `/report`, `/query`, `/alerts`, `/timespiral`, `/stopwatch`, `/work-report`, `/billing`, `/analysis/activity`, `/search`, `/graph`, `/dev`, settings deep links и legacy category-builder redirect. Сверить сохранённые пользовательские dashboard views, локализации, custom pages, Android/Tauri bridges. Любые внешние AI/сетевые функции требуют явного пользовательского включения и безопасного контракта передачи данных; тесты используют только синтетические записи.
 
-**G6:** все функции M0 имеют реализацию и тест либо утверждённое исключение; 100% обязательных E2E проходят на чистом профиле; нет известных P0/P1; сроки API/UI и bundle/heap бюджеты проверены; UX принят владельцем по screenshots/реальным рендерам перед удалением Vue. Никакой отдельный Bun server в production.
+**G6:** все функции M0 имеют реализацию и тест либо утверждённое исключение; 100% обязательных E2E проходят на чистом профиле; нет известных P0/P1; сроки API/UI и bundle/heap бюджеты проверены; UX принят владельцем по screenshots/реальным рендерам перед удалением Vue. Standalone Bun server — отдельный WebUI-таргет; основная native-поставка сохраняет Axum и статический артефакт без дополнительного процесса Bun.
 
 ### M7 — дополнительные модули
 

@@ -1,9 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { EventRow } from '$lib/activity/model';
-  import { categoryName, formatDuration, formatTimestamp } from '$lib/activity/model';
-  import Button from '$lib/components/ui/button.svelte';
-  import Card from '$lib/components/ui/card.svelte';
+  import type { EventRow } from '#lib/activity/model.ts';
+  import { categoryName, formatDuration, formatTimestamp } from '#lib/activity/model.ts';
+  import Button from '#lib/components/ui/button.svelte';
+  import Card from '#lib/components/ui/card.svelte';
 
   let { rows, label = 'События' }: { rows: EventRow[]; label?: string } = $props();
   let limit = $state(50);

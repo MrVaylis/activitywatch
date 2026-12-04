@@ -2,11 +2,11 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { onDestroy } from 'svelte';
-  import { api } from '$lib/api';
-  import { RequestState } from '$lib/api/request-state.svelte';
-  import type { EventRange } from '$lib/api/types';
-  import { loadDataset, type Dataset } from '$lib/activity/dataset';
-  import { downloadFixture } from '$lib/activity/download';
+  import { api } from '#lib/api/index.ts';
+  import { RequestState } from '#lib/api/request-state.svelte.ts';
+  import type { EventRange } from '#lib/api/types.ts';
+  import { loadDataset, type Dataset } from '#lib/activity/dataset.ts';
+  import { downloadFixture } from '#lib/activity/download.ts';
   import {
     aggregateRows,
     bucketExport,
@@ -21,12 +21,12 @@
     periodRange,
     selectRows,
     shiftPeriod,
-  } from '$lib/activity/model';
-  import Button from '$lib/components/ui/button.svelte';
-  import Card from '$lib/components/ui/card.svelte';
-  import Badge from '$lib/components/ui/badge.svelte';
-  import EventTable from '$lib/components/event-table.svelte';
-  import GroupSummary from '$lib/components/group-summary.svelte';
+  } from '#lib/activity/model.ts';
+  import Button from '#lib/components/ui/button.svelte';
+  import Card from '#lib/components/ui/card.svelte';
+  import Badge from '#lib/components/ui/badge.svelte';
+  import EventTable from '#lib/components/event-table.svelte';
+  import GroupSummary from '#lib/components/group-summary.svelte';
 
   type Kind = 'activity' | 'timeline' | 'search' | 'report' | 'work-report' | 'bucket';
   let {

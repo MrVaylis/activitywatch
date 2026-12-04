@@ -27,6 +27,21 @@ cargo +1.99.0 metadata --locked --format-version 1 > migration-cargo-metadata.js
 
 Сохранить metadata вне Git. Отдельно выполнить dependency/license/security audit и применимые packaging/ABI checks; прежние workflow jobs не засчитываются как новая проверка. Полный G1 и платформа не считаются PASS по одному Linux build.
 
+## WebUI SvelteKit 3 (M6)
+
+В отдельном checkout на `trust-test` с Bun 1.4+ и Node.js 22.17+ выполнить из каталога `webui/`:
+
+```bash
+bun install --frozen-lockfile
+bun run check
+bun test
+bun run build
+bun run build:static
+bun run test:production
+```
+
+Сохранить версии инструментов, журнал и SHA-256 файлов обоих артефактов. `build-bun/` — standalone WebUI с официальным Bun adapter, `build/` — статический frontend для native runtime. Production smoke использует временный loopback-порт, проверяет HTTP-контракты маршрутов и наличие файлов embedded-сборки, после чего завершает сервер. Для browser/E2E-проверок применять синтетические данные и изолированные браузерные профили. Полная legacy parity, интеграция с native API и платформенная приёмка остаются отдельными проверками G6.
+
 ## Исторический API baseline (G0)
 
 На `trust-test` в отдельном окружении с Docker и Python 3.12+ использовать `scripts/tests/migration_api/container_baseline.py` и его `Containerfile`. Команда `prepare` формирует новый каталог с историческими Git-архивами и pinned lock inputs. Сборка образа требует проверки ресурсов и сетевого доступа только для зависимостей. Использовать immutable digest образов, сохранить base image digests и source-pins; runtime запускается только через `run`, который принудительно применяет изоляцию и ограничения.
