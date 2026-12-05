@@ -5,6 +5,7 @@ import {
   bounds,
   categoryName,
   clipEvent,
+  clipEventToBounds,
   eventRows,
   fixtureDate,
   periodRange,
@@ -82,12 +83,15 @@ export class FixtureTransport implements ApiTransport {
         start: url.searchParams.get('start') ?? undefined,
         end: url.searchParams.get('end') ?? undefined,
       };
+      let intervalBounds: [number, number];
       try {
-        bounds(range);
+        intervalBounds = bounds(range);
       } catch {
         throw new ApiError(400, 'Invalid fixture event range');
       }
-      const filtered = this.events[bucketId].filter((event) => clipEvent(event, range) !== null);
+      const filtered = this.events[bucketId].filter(
+        (event) => clipEventToBounds(event, intervalBounds) !== null,
+      );
       const limit = Number(url.searchParams.get('limit'));
       return structuredClone(
         Number.isFinite(limit) && limit > 0 ? filtered.slice(0, limit) : filtered,

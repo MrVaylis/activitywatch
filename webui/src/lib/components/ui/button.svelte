@@ -5,11 +5,11 @@
   import { cn } from '#lib/utils.ts';
 
   const buttonVariants = cva(
-    'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50',
+    'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium motion-safe:transition-colors motion-safe:duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50',
     {
       variants: {
         variant: {
-          default: 'bg-primary text-primary-foreground shadow-sm hover:brightness-105',
+          default: 'bg-primary text-primary-foreground shadow-sm hover:bg-primary/90',
           secondary: 'bg-secondary text-secondary-foreground hover:bg-accent',
           outline: 'border border-border bg-card text-foreground hover:bg-accent',
           ghost: 'text-muted-foreground hover:bg-accent hover:text-foreground',

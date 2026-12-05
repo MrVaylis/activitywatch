@@ -57,11 +57,17 @@ export function groupTrendRows(rows: EventRow[], range: TrendRange, grouping: Tr
   for (let boundary = first; boundary < end; boundary += step) {
     const from = Math.max(start, boundary);
     const to = Math.min(end, boundary + step);
-    const duration = rows.reduce(
-      (total, row) => total + Math.max(0, Math.min(row.end, to) - Math.max(row.start, from)) / 1000,
-      0,
-    );
-    groups.push({ start: from, end: to, duration });
+    groups.push({ start: from, end: to, duration: 0 });
+  }
+  for (const row of rows) {
+    const from = Math.max(start, row.start);
+    const to = Math.min(end, row.end);
+    if (from >= to) continue;
+    const firstGroup = Math.floor((from - first) / step);
+    for (let index = firstGroup; index < groups.length && groups[index].start < to; index++) {
+      const group = groups[index];
+      group.duration += (Math.min(to, group.end) - Math.max(from, group.start)) / 1000;
+    }
   }
   return groups;
 }

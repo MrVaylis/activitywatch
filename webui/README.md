@@ -31,6 +31,10 @@ Standalone Bun server обслуживает известные UI routes и в�
 
 Визуальная приёмка, browser matrix, accessibility, legacy golden/E2E, API runtime compatibility и native WebView acceptance остаются отдельными gates.
 
+### Browser performance fixture
+
+На `trust-test` соберите отдельный тестовый bundle командой `bun build tests/performance-browser.ts --target=browser --outfile <evidence>/performance-browser.js`, затем поместите рядом `tests/performance-browser.html`. Обслуживайте эти файлы локальным loopback HTTP-сервером вне production-артефакта. В Chromium откройте HTML, нажмите Run benchmark и сохраните JSON. Набор фиксирован: 60 000 событий для clipping и трендов, 5 000 для AFK и 1 200 форматирований дат. Каждая операция имеет один прогрев и пять измерений; `frameGaps` показывает интервалы между соседними rAF вокруг вычисления, а не FPS анимаций. Для сравнения ревизий используйте одинаковый тестовый исходник, браузер и аппаратное окружение, проверяйте checksum и отдельно снимайте renderer/heap/GPU evidence. Тестовые файлы не входят в production build. Этот ограниченный сценарий не заменяет Q3 или G6.
+
 ## Срез M6: fixture activity и источники
 
 - [x] Сопоставлены обязательные функции с `docs/migration/baseline/UI.md` (209 cases).

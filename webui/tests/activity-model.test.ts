@@ -3,6 +3,7 @@ import { ActivityWatchApiClient } from '../src/lib/api/client';
 import { FixtureTransport } from '../src/lib/api/fixture-transport';
 import { fixtureBuckets, fixtureEventsByBucket } from '../src/lib/api/fixtures';
 import { loadDataset } from '../src/lib/activity/dataset';
+import type { ActivityEvent } from '../src/lib/api/types';
 import {
   aggregateRows,
   bucketExport,
@@ -74,6 +75,45 @@ describe('M6 fixture activity model', () => {
     ).toHaveLength(2);
     expect(() => selectRows(rows, { search: '[', regex: true })).toThrow();
     expect(() => selectRows(rows, { minDuration: -1 })).toThrow();
+  });
+
+  test('indexed AFK selection preserves segments, touching boundaries and host isolation', () => {
+    const window = fixtureBuckets['fixture-window'];
+    const idle = fixtureBuckets['fixture-afk'];
+    const otherIdle = { ...idle, id: 'other-afk', hostname: 'other' };
+    const base = Date.parse('2024-11-04T00:00:00Z');
+    const event = (id: number, start: number, duration: number, status?: string): ActivityEvent => ({
+      id,
+      timestamp: new Date(base + start * 1000).toISOString(),
+      duration,
+      data: status ? { status } : {},
+    });
+    const source = eventRows(
+      { [window.id]: window, [idle.id]: idle, [otherIdle.id]: otherIdle },
+      {
+        [window.id]: [event(1, 0, 40), event(2, 20, 0), event(3, 10, 0)],
+        [idle.id]: [
+          event(4, 5, 10, 'afk'),
+          event(5, 12, 8, 'afk'),
+          event(6, 20, 5, 'afk'),
+          event(7, 30, 0, 'afk'),
+        ],
+        [otherIdle.id]: [event(8, 0, 40, 'afk')],
+      },
+    );
+    const selected = selectRows(source, { windowsOnly: true, excludeAfk: true });
+    expect(selected.map((row) => [row.event.id, (row.start - base) / 1000, row.duration])).toEqual([
+      [1, 0, 5],
+      [2, 20, 0],
+      [1, 25, 5],
+      [1, 30, 10],
+    ]);
+    expect(
+      selectRows(source, { windowsOnly: true, excludeAfk: true, minDuration: 6 }).map(
+        (row) => row.duration,
+      ),
+    ).toEqual([10]);
+    expect(selectRows(source, { windowsOnly: true }).map((row) => row.duration)).toEqual([40, 0, 0]);
   });
 
   test('export preserves UTF-8/quotes, exact selection and bucket ownership', () => {

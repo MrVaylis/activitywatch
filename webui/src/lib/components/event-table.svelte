@@ -7,7 +7,7 @@
 
   let { rows, label = 'События' }: { rows: EventRow[]; label?: string } = $props();
   let limit = $state(50);
-  let selected = $state<EventRow | null>(null);
+  let selected = $state.raw<EventRow | null>(null);
   let detailHeading = $state<HTMLHeadingElement>();
   let selectedTrigger: HTMLButtonElement | null = null;
 

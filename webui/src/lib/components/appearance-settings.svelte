@@ -22,7 +22,7 @@
       {#each options as option (option.value)}
         {@const Icon = option.icon}
         <label
-          class="flex min-w-0 cursor-pointer items-start gap-3 rounded-xl border border-border p-3 transition-colors hover:bg-accent/50 has-[:checked]:border-primary has-[:checked]:bg-primary/5"
+          class="flex min-w-0 cursor-pointer items-start gap-3 rounded-xl border border-border p-3 motion-safe:transition-colors motion-safe:duration-100 hover:bg-accent/50 has-[:checked]:border-primary has-[:checked]:bg-primary/5"
         >
           <input
             type="radio"

@@ -7,7 +7,8 @@ function isAbortError(error: unknown): boolean {
 }
 
 export class RequestState<T> {
-  data = $state<T | null>(null);
+  // Ответ заменяется целиком; вложенные данные только читаются потребителями.
+  data = $state.raw<T | null>(null);
   status = $state<RequestStatus>('idle');
   error = $state<string | null>(null);
   private generation = 0;

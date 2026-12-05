@@ -97,7 +97,7 @@
         </div>
         <a
           href="/activity/fixture-host/day/2024-11-04/view/summary"
-          class="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition hover:brightness-105"
+          class="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm motion-safe:transition-colors motion-safe:duration-100 hover:bg-primary/90"
         >
           Открыть активность <ArrowRight size={16} />
         </a>
@@ -211,17 +211,17 @@
         <div class="mt-5 grid gap-2">
           <a
             href="/buckets"
-            class="flex items-center justify-between rounded-xl border border-border px-3 py-3 text-sm transition hover:bg-accent"
+            class="flex items-center justify-between rounded-xl border border-border px-3 py-3 text-sm motion-safe:transition-colors motion-safe:duration-100 hover:bg-accent"
             ><span>Источники данных</span><ArrowRight size={15} class="text-muted-foreground" /></a
           >
           <a
             href="/trends"
-            class="flex items-center justify-between rounded-xl border border-border px-3 py-3 text-sm transition hover:bg-accent"
+            class="flex items-center justify-between rounded-xl border border-border px-3 py-3 text-sm motion-safe:transition-colors motion-safe:duration-100 hover:bg-accent"
             ><span>Тренды</span><ArrowRight size={15} class="text-muted-foreground" /></a
           >
           <a
             href="/settings/appearance"
-            class="flex items-center justify-between rounded-xl border border-border px-3 py-3 text-sm transition hover:bg-accent"
+            class="flex items-center justify-between rounded-xl border border-border px-3 py-3 text-sm motion-safe:transition-colors motion-safe:duration-100 hover:bg-accent"
             ><span>Внешний вид</span><ArrowRight size={15} class="text-muted-foreground" /></a
           >
         </div>
@@ -249,7 +249,7 @@
         <a
           href={`/settings/${group.id}`}
           aria-current={route.params?.group === group.id ? 'page' : undefined}
-          class="rounded-xl border border-border bg-card p-4 transition hover:border-primary/40 hover:bg-accent/50 aria-[current=page]:border-primary aria-[current=page]:bg-primary/5"
+          class="rounded-xl border border-border bg-card p-4 motion-safe:transition-colors motion-safe:duration-100 hover:border-primary/40 hover:bg-accent/50 aria-[current=page]:border-primary aria-[current=page]:bg-primary/5"
           ><p class="text-sm font-semibold">{group.label}</p>
           <p class="mt-1 text-xs text-muted-foreground">{group.id === 'appearance' ? 'Цветовая тема' : 'В разработке'}</p></a
         >

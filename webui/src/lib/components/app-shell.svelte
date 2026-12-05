@@ -158,7 +158,7 @@
 <div class="min-h-screen bg-background">
   {#if mobileOpen}
     <button
-      class="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[2px] lg:hidden"
+      class="fixed inset-0 z-40 bg-slate-950/45 lg:hidden"
       aria-label="Закрыть меню"
       tabindex={-1}
       onclick={closeMobileMenu}
@@ -230,7 +230,7 @@
               <a
                 href={item.href}
                 aria-current={isActive(item.href) ? 'page' : undefined}
-                class="group flex h-10 items-center gap-3 rounded-lg px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                class="group flex h-10 items-center gap-3 rounded-lg px-3 text-[13px] font-medium text-muted-foreground motion-safe:transition-colors motion-safe:duration-100 hover:bg-accent hover:text-foreground"
                 class:bg-accent={isActive(item.href)}
                 class:text-foreground={isActive(item.href)}
                 class:shadow-sm={isActive(item.href)}
@@ -263,7 +263,7 @@
 
   <div class="min-h-screen lg:pl-[264px]" inert={mobileOpen}>
     <header
-      class="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-border bg-background/90 px-3 backdrop-blur-xl sm:h-[76px] sm:px-7"
+      class="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-border bg-background px-3 sm:h-[76px] sm:px-7"
     >
       <div class="flex min-w-0 items-center gap-3">
         <Button

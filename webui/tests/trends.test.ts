@@ -96,4 +96,33 @@ describe('M6 fixture trends', () => {
       },
     ]);
   });
+
+  test('daily and weekly groups match the reference overlap sum on a dense fixture', () => {
+    const { current } = trendRanges(90, '2024-11-04');
+    const base = Date.parse(current.start);
+    const bucket = fixtureBuckets['fixture-window'];
+    const rows = Array.from({ length: 2048 }, (_, index) => {
+      const start = base + ((index * 197 + 31) % (95 * 1440) - 1440) * 60_000;
+      const duration = (index * 43) % (3 * 86400);
+      const end = start + duration * 1000;
+      return {
+        bucket,
+        event: { timestamp: new Date(start).toISOString(), duration, data: {} },
+        start,
+        end,
+        duration,
+      };
+    });
+    for (const grouping of ['day', 'week'] as const) {
+      const groups = groupTrendRows(rows, current, grouping);
+      expect(groups.map((group) => group.duration)).toEqual(
+        groups.map(({ start, end }) =>
+          rows.reduce(
+            (sum, row) => sum + Math.max(0, Math.min(row.end, end) - Math.max(row.start, start)) / 1000,
+            0,
+          ),
+        ),
+      );
+    }
+  });
 });

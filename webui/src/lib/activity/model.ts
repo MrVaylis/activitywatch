@@ -4,6 +4,11 @@ export const fixtureDate = '2024-11-04';
 export const periods = ['day', 'week', 'month', 'year', 'alltime'] as const;
 export type Period = (typeof periods)[number];
 const dayMs = 86_400_000;
+const timestampFormat = new Intl.DateTimeFormat('ru-RU', {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+  timeZone: 'UTC',
+});
 
 export interface EventRow {
   bucket: BucketMetadata;
@@ -95,7 +100,13 @@ export function bounds(range: EventRange): [number, number] {
 }
 
 export function clipEvent(event: ActivityEvent, range: EventRange): [number, number] | null {
-  const [from, to] = bounds(range);
+  return clipEventToBounds(event, bounds(range));
+}
+
+export function clipEventToBounds(
+  event: ActivityEvent,
+  [from, to]: readonly [number, number],
+): [number, number] | null {
   if (
     typeof event.timestamp !== 'string' ||
     typeof event.duration !== 'number' ||
@@ -116,9 +127,10 @@ export function eventRows(
   range: EventRange = {},
 ): EventRow[] {
   const rows: EventRow[] = [];
+  let intervalBounds: [number, number] | undefined;
   for (const bucket of Object.values(buckets)) {
     for (const event of events[bucket.id] ?? []) {
-      const interval = clipEvent(event, range);
+      const interval = clipEventToBounds(event, (intervalBounds ??= bounds(range)));
       if (!interval) continue;
       const [start, end] = interval;
       rows.push({ bucket, event, start, end, duration: (end - start) / 1000 });
@@ -127,19 +139,52 @@ export function eventRows(
   return rows.sort((a, b) => a.start - b.start || a.bucket.id.localeCompare(b.bucket.id));
 }
 
-function withoutAfk(row: EventRow, afk: EventRow[]): EventRow[] {
-  let intervals: [number, number][] = [[row.start, row.end]];
-  for (const idle of afk) {
-    if (idle.bucket.hostname !== row.bucket.hostname) continue;
-    intervals = intervals.flatMap(([start, end]) => {
-      if (idle.end <= start || idle.start >= end) return [[start, end]];
-      const remaining: [number, number][] = [];
-      if (start < idle.start) remaining.push([start, idle.start]);
-      if (idle.end < end) remaining.push([idle.end, end]);
-      return remaining;
-    });
+type Interval = [number, number];
+
+function indexAfk(rows: EventRow[]): Map<string, Interval[]> {
+  const byHost = new Map<string, Interval[]>();
+  for (const row of rows) {
+    if (row.bucket.type !== 'afkstatus' || row.event.data.status !== 'afk') continue;
+    const intervals = byHost.get(row.bucket.hostname) ?? [];
+    intervals.push([row.start, row.end]);
+    byHost.set(row.bucket.hostname, intervals);
   }
-  return intervals.map(([start, end]) => ({ ...row, start, end, duration: (end - start) / 1000 }));
+  for (const [host, intervals] of byHost) {
+    intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged: Interval[] = [];
+    for (const interval of intervals) {
+      const last = merged.at(-1);
+      // Соприкасающиеся границы сохраняются: нулевое событие в общей точке не AFK.
+      if (last && last[1] > interval[0]) last[1] = Math.max(last[1], interval[1]);
+      else merged.push(interval);
+    }
+    byHost.set(host, merged);
+  }
+  return byHost;
+}
+
+function withoutAfk(row: EventRow, afk: Interval[]): EventRow[] {
+  let low = 0;
+  let high = afk.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (afk[middle][1] <= row.start) low = middle + 1;
+    else high = middle;
+  }
+  if (low === afk.length || afk[low][0] >= row.end) return [row];
+
+  const segments: EventRow[] = [];
+  let cursor = row.start;
+  for (let index = low; index < afk.length && afk[index][0] < row.end; index++) {
+    const [start, end] = afk[index];
+    if (cursor < start)
+      segments.push({ ...row, start: cursor, end: start, duration: (start - cursor) / 1000 });
+    cursor = Math.max(cursor, end);
+    if (cursor >= row.end) break;
+  }
+  if (cursor < row.end)
+    segments.push({ ...row, start: cursor, duration: (row.end - cursor) / 1000 });
+  return segments;
 }
 
 export function selectRows(rows: EventRow[], filters: Filters = {}): EventRow[] {
@@ -151,25 +196,30 @@ export function selectRows(rows: EventRow[], filters: Filters = {}): EventRow[] 
   )
     throw new Error('Минимальная длительность должна быть неотрицательным числом');
   const regex = filters.regex && text ? new RegExp(text, 'iu') : null;
-  const afk = rows.filter(
-    (row) => row.bucket.type === 'afkstatus' && row.event.data.status === 'afk',
-  );
-  return rows
-    .flatMap((row) => {
-      if (filters.windowsOnly && row.bucket.type !== 'currentwindow') return [];
-      if (filters.host && row.bucket.hostname !== filters.host) return [];
-      if (filters.client && row.bucket.client !== filters.client) return [];
-      if (filters.category && categoryName(row) !== filters.category) return [];
-      if (text) {
-        const haystack = JSON.stringify(row.event.data);
-        if (regex ? !regex.test(haystack) : !haystack.toLowerCase().includes(text.toLowerCase()))
-          return [];
+  const afk = filters.excludeAfk ? indexAfk(rows) : undefined;
+  const needle = text.toLowerCase();
+  const minDuration = filters.minDuration ?? 0;
+  const selected: EventRow[] = [];
+  for (const row of rows) {
+    if (filters.windowsOnly && row.bucket.type !== 'currentwindow') continue;
+    if (filters.host && row.bucket.hostname !== filters.host) continue;
+    if (filters.client && row.bucket.client !== filters.client) continue;
+    if (filters.category && categoryName(row) !== filters.category) continue;
+    if (text) {
+      const haystack = JSON.stringify(row.event.data);
+      if (regex ? !regex.test(haystack) : !haystack.toLowerCase().includes(needle)) continue;
+    }
+    if (afk && row.bucket.type === 'afkstatus') continue;
+    const intervals = afk?.get(row.bucket.hostname);
+    if (intervals) {
+      for (const segment of withoutAfk(row, intervals)) {
+        if (segment.duration >= minDuration) selected.push(segment);
       }
-      if (filters.excludeAfk && row.bucket.type === 'afkstatus') return [];
-      const segments = filters.excludeAfk ? withoutAfk(row, afk) : [row];
-      return segments.filter((segment) => segment.duration >= (filters.minDuration ?? 0));
-    })
-    .sort((a, b) => a.start - b.start || a.bucket.id.localeCompare(b.bucket.id));
+    } else if (row.duration >= minDuration) {
+      selected.push(row);
+    }
+  }
+  return selected.sort((a, b) => a.start - b.start || a.bucket.id.localeCompare(b.bucket.id));
 }
 
 export function categoryName(row: EventRow): string {
@@ -207,11 +257,7 @@ export function formatDuration(seconds: number): string {
 }
 
 export function formatTimestamp(timestamp: string | number): string {
-  return new Intl.DateTimeFormat('ru-RU', {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-    timeZone: 'UTC',
-  }).format(new Date(timestamp));
+  return timestampFormat.format(new Date(timestamp));
 }
 
 export function csv(rows: (string | number)[][]): string {
