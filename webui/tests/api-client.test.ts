@@ -259,6 +259,40 @@ describe('ActivityWatchApiClient', () => {
     transport.calls[0].resolve(undefined);
     await write;
   });
+
+  test('a cancelled lane cannot publish a stale response after its replacement completes', async () => {
+    const transport = new DeferredTransport();
+    const client = new ActivityWatchApiClient(transport);
+    const newest = [{ id: 2, timestamp: '2024-11-04T09:00:00Z', duration: 60, data: {} }];
+    const older = client.getEvents('bucket-a');
+    const replacement = client.getEvents('bucket-a');
+    const stale = older.catch((error: unknown) => error);
+    transport.calls[1].resolve(newest);
+    await expect(replacement).resolves.toEqual(newest);
+    transport.calls[0].resolve([{ ...newest[0], id: 1 }]);
+    expect(await stale).toBeInstanceOf(RequestSupersededError);
+    const cached = client.getEvents('bucket-a');
+    expect(transport.calls).toHaveLength(2);
+    await expect(cached).resolves.toEqual(newest);
+  });
+
+  test('does not serialize a mutation body to construct a cache key', async () => {
+    const transport = new DeferredTransport();
+    const client = new ActivityWatchApiClient(transport);
+    let reads = 0;
+    const value = {
+      get payload() {
+        reads += 1;
+        return 'synthetic';
+      },
+    };
+    const write = client.setSetting('fixture-setting', value);
+    await waitForCallCount(transport, 1);
+    expect(reads).toBe(0);
+    expect(transport.calls[0].request.body).toBe(value);
+    transport.calls[0].resolve(undefined);
+    await write;
+  });
 });
 
 describe('RequestCache', () => {
@@ -284,6 +318,20 @@ describe('RequestCache', () => {
     cache.set('settings', { theme: 'dark' }, 0);
 
     expect(cache.get('settings')).toBeUndefined();
+    expect(cache.size).toBe(0);
+  });
+
+  test('purges expired entries even when the expired key is never accessed again', () => {
+    let now = 100;
+    const cache = new RequestCache(2, () => now);
+    cache.set('long-lived', { value: 'keep' }, 1000);
+    cache.set('short-lived', { value: 'expire' }, 50);
+    now = 151;
+    cache.set('fresh', { value: 'new' }, 1000);
+    expect(cache.get('long-lived')).toEqual({ value: 'keep' });
+    expect(cache.get('short-lived')).toBeUndefined();
+    expect(cache.size).toBe(2);
+    now = 1200;
     expect(cache.size).toBe(0);
   });
 });

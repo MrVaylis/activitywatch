@@ -99,7 +99,7 @@
     const bucketId = kind === 'bucket' ? params.id : undefined;
     void refresh;
     if (!range) {
-      request.cancel();
+      request.reset();
       return;
     }
     void request.load((signal) => loadDataset(api, range, signal, bucketId));

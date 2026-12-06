@@ -39,7 +39,6 @@ export class ActivityWatchApiClient {
   private readonly cache: RequestCache;
   private readonly cacheTtlMs: number;
   private readonly controllers = new Map<string, AbortController>();
-  private readonly latestByLane = new Map<string, number>();
   private readonly mutationTails = new Map<string, Promise<void>>();
   private profileId = 'synthetic-profile';
 
@@ -139,10 +138,7 @@ export class ActivityWatchApiClient {
   }
 
   invalidateData(): void {
-    for (const [lane, controller] of this.controllers) {
-      controller.abort();
-      this.latestByLane.set(lane, (this.latestByLane.get(lane) ?? 0) + 1);
-    }
+    for (const controller of this.controllers.values()) controller.abort();
     this.controllers.clear();
     this.cache.clear();
   }
@@ -168,13 +164,12 @@ export class ActivityWatchApiClient {
   }
 
   cancel(lane: string): void {
-    this.latestByLane.set(lane, (this.latestByLane.get(lane) ?? 0) + 1);
     this.controllers.get(lane)?.abort();
     this.controllers.delete(lane);
   }
 
   private cancelPrefix(prefix: string): void {
-    for (const lane of this.latestByLane.keys()) {
+    for (const lane of this.controllers.keys()) {
       if (lane.startsWith(prefix)) this.cancel(lane);
     }
   }
@@ -203,37 +198,29 @@ export class ActivityWatchApiClient {
     options: RequestOptions = {},
   ): Promise<T> {
     const lane = options.lane;
-    const requestId = lane ? (this.latestByLane.get(lane) ?? 0) + 1 : undefined;
     if (options.signal?.aborted) throw new RequestSupersededError();
-    if (lane && requestId !== undefined) {
-      this.latestByLane.set(lane, requestId);
-      this.controllers.get(lane)?.abort();
-    }
+    if (lane) this.cancel(lane);
     const controller = new AbortController();
     const abortFromCaller = (): void => controller.abort();
     options.signal?.addEventListener('abort', abortFromCaller, { once: true });
     if (lane) this.controllers.set(lane, controller);
-    const cacheKey = `${this.profileId}|${method}|${path}|${stableSerialize(body)}`;
     const ttlMs = options.cacheTtlMs ?? this.cacheTtlMs;
-    const cached = ttlMs > 0 ? this.cache.get<T>(cacheKey) : undefined;
-    if (cached !== undefined) {
-      options.signal?.removeEventListener('abort', abortFromCaller);
-      if (lane && this.controllers.get(lane) === controller) this.controllers.delete(lane);
-      return cached;
-    }
 
     try {
+      // Тело некэшируемой мутации не сериализуется повторно для ключа кэша.
+      const cacheKey = ttlMs > 0 ? `${this.profileId}|${method}|${path}|${stableSerialize(body)}` : undefined;
+      if (cacheKey !== undefined) {
+        const cached = this.cache.get<T>(cacheKey);
+        if (cached !== undefined) return cached;
+      }
       const request: ApiRequest = { method, path, body, signal: controller.signal };
       const result = await this.transport.request<T>(request);
-      if (lane && (controller.signal.aborted || this.latestByLane.get(lane) !== requestId)) {
-        throw new RequestSupersededError();
-      }
-      this.cache.set(cacheKey, result, ttlMs);
+      // Замена lane, явная отмена и смена профиля отменяют его контроллер.
+      if (controller.signal.aborted) throw new RequestSupersededError();
+      if (cacheKey !== undefined) this.cache.set(cacheKey, result, ttlMs);
       return structuredClone(result);
     } catch (error) {
-      if (lane && (controller.signal.aborted || this.latestByLane.get(lane) !== requestId)) {
-        throw new RequestSupersededError();
-      }
+      if (controller.signal.aborted) throw new RequestSupersededError();
       throw error;
     } finally {
       options.signal?.removeEventListener('abort', abortFromCaller);

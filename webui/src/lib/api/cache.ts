@@ -16,16 +16,14 @@ export class RequestCache {
   }
 
   get size(): number {
+    this.pruneExpired(this.now());
     return this.entries.size;
   }
 
   get<T>(key: string): T | undefined {
+    this.pruneExpired(this.now());
     const entry = this.entries.get(key);
     if (!entry) return undefined;
-    if (entry.expiresAt <= this.now()) {
-      this.entries.delete(key);
-      return undefined;
-    }
 
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -33,11 +31,13 @@ export class RequestCache {
   }
 
   set<T>(key: string, value: T, ttlMs: number): void {
+    const now = this.now();
+    this.pruneExpired(now);
     this.entries.delete(key);
     if (ttlMs <= 0) return;
     this.entries.set(key, {
       value: structuredClone(value),
-      expiresAt: this.now() + ttlMs,
+      expiresAt: now + ttlMs,
     });
 
     while (this.entries.size > this.maxEntries) {
@@ -54,6 +54,13 @@ export class RequestCache {
   deleteWhere(predicate: (key: string) => boolean): void {
     for (const key of this.entries.keys()) {
       if (predicate(key)) this.entries.delete(key);
+    }
+  }
+
+  private pruneExpired(now: number): void {
+    // Удаляем просроченные значения при обращении к кэшу без фонового таймера.
+    for (const [key, entry] of this.entries) {
+      if (entry.expiresAt <= now) this.entries.delete(key);
     }
   }
 }

@@ -47,4 +47,11 @@ export class RequestState<T> {
     this.controller = null;
     this.status = untrack(() => (this.data === null ? 'idle' : 'success'));
   }
+
+  reset(): void {
+    this.cancel();
+    this.data = null;
+    this.status = 'idle';
+    this.error = null;
+  }
 }

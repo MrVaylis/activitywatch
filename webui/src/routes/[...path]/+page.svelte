@@ -63,9 +63,9 @@
     if (route.kind !== 'home') return;
     loadHome();
     return () => {
-      infoState.cancel();
-      bucketsState.cancel();
-      eventsState.cancel();
+      infoState.reset();
+      bucketsState.reset();
+      eventsState.reset();
     };
   });
 

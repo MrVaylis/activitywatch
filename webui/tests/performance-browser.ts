@@ -32,47 +32,64 @@ const afkEvents = {
 const samples = 5;
 const output = document.querySelector<HTMLPreElement>('#result')!;
 const button = document.querySelector<HTMLButtonElement>('#run')!;
+const frameButton = document.querySelector<HTMLButtonElement>('#run-frames')!;
+const frameOutput = document.querySelector<HTMLPreElement>('#frame-result')!;
 
-function frame(): Promise<number> {
-  return new Promise((resolve) => requestAnimationFrame(resolve));
-}
-
-async function measure(operation: () => number) {
+function measure(operation: () => number) {
   const durations: number[] = [];
-  const frameGaps: number[] = [];
   let checksum = 0;
   for (let iteration = 0; iteration <= samples; iteration++) {
-    const previousFrame = await frame();
     const before = performance.now();
     const result = operation();
     const elapsed = performance.now() - before;
-    const nextFrame = await frame();
     if (iteration === 0) checksum = result;
     else {
       if (result !== checksum) throw new Error('Unstable result');
       durations.push(elapsed);
-      frameGaps.push(nextFrame - previousFrame);
     }
   }
   const median = [...durations].sort((a, b) => a - b)[Math.floor(samples / 2)];
-  return { durations, median, frameGaps, checksum };
+  return { durations, median, checksum };
 }
 
-button.addEventListener('click', async () => {
+// Диагностика rAF выполняется отдельно, чтобы throttling не задерживал вычислительный benchmark.
+function measureFrames(timeoutMs = 2000) {
+  return new Promise<{ status: 'complete' | 'timeout'; frameGaps: number[]; visibility: DocumentVisibilityState }>((resolve) => {
+    const frameGaps: number[] = [];
+    let previous: number | undefined;
+    let handle = 0;
+    const visibility = document.visibilityState;
+    const finish = (status: 'complete' | 'timeout') => {
+      clearTimeout(timer);
+      cancelAnimationFrame(handle);
+      resolve({ status, frameGaps, visibility });
+    };
+    const timer = window.setTimeout(() => finish('timeout'), timeoutMs);
+    function sample(timestamp: number): void {
+      if (previous !== undefined) frameGaps.push(timestamp - previous);
+      previous = timestamp;
+      if (frameGaps.length === samples) finish('complete');
+      else handle = requestAnimationFrame(sample);
+    }
+    handle = requestAnimationFrame(sample);
+  });
+}
+
+button.addEventListener('click', () => {
   button.disabled = true;
   output.textContent = 'Running…';
   try {
     const denseRows = eventRows(buckets, denseEvents, range);
     const afkRows = eventRows(buckets, afkEvents, range);
-    const clip = await measure(() => eventRows(buckets, denseEvents, range).length);
-    const afk = await measure(() => {
+    const clip = measure(() => eventRows(buckets, denseEvents, range).length);
+    const afk = measure(() => {
       const selected = selectRows(afkRows, { windowsOnly: true, excludeAfk: true });
       return selected.length + selected.reduce((total, row) => total + row.duration, 0);
     });
-    const trends = await measure(() =>
+    const trends = measure(() =>
       groupTrendRows(denseRows, range, 'day').reduce((total, group) => total + group.duration, 0),
     );
-    const dates = await measure(() => {
+    const dates = measure(() => {
       let checksum = 0;
       for (let index = 0; index < 1200; index++) checksum += formatTimestamp(denseRows[index].start).length;
       return checksum;
@@ -86,5 +103,17 @@ button.addEventListener('click', async () => {
     output.textContent = `Error: ${String(error)}`;
   } finally {
     button.disabled = false;
+  }
+});
+
+frameButton.addEventListener('click', async () => {
+  button.disabled = true;
+  frameButton.disabled = true;
+  frameOutput.textContent = 'Running…';
+  try {
+    frameOutput.textContent = JSON.stringify(await measureFrames(), null, 2);
+  } finally {
+    button.disabled = false;
+    frameButton.disabled = false;
   }
 });
