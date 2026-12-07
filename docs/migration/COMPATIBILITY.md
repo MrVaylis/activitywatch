@@ -35,7 +35,7 @@
 | Query language | функции, типы, side effects, errors, ordering, time semantics | сравнение legacy/Rust/Axum на существующем corpus, known issues classified |
 | Import/export | JSON version, schema, mapping, chunking, privacy sanitization | round-trip, large fixture, malformed input, interruption, repeat import |
 | SQLite | schema/migrations, indexes, WAL, transactions, backup, paths | fixture conversion/integrity/semantic hash, crash recovery, permission denied |
-| Encrypted storage | SQLCipher, `encryption`/`encryption-vendored`, version/feature matrix, key handling | correct/wrong/missing synthetic key, encrypted backup/restore, upgrade, refuse plaintext fallback, signed artifact inventory |
+| Encrypted storage | Вне первого Windows x64 выпуска. SQLCipher, `encryption`/`encryption-vendored`, version/feature matrix, key handling | При включении в scope проверить correct/wrong/missing synthetic key, encrypted backup/restore, upgrade, refuse plaintext fallback, signed artifact inventory |
 | Settings | config files, precedence, CLI/env, defaults, per-module override | old→new, explicit override, absent volume, conflicting settings, log location |
 | Full profile state | Python JSON vs Rust settings.*, device identity, privacy, categories/views, disabled modules, queues, sync/notify state | full profile manifest, semantic checks and interrupted migration, no collection before privacy/state restored |
 | Writer ownership | authoritative dbpath, `AW_ALLOW_EMPTY_DATA`, profile aliases, physical file identity, concurrent versions | two profile names/aliases for same DB, stale lock, absent volume, manual source selection, exactly one writer |
@@ -117,6 +117,8 @@
 Дополнительно проверять Android JNI/Android WebView и supported release scope, Windows x64/ARM64, macOS Intel/Apple Silicon, Linux x64/arm и реальное наличие функций X11/Wayland по compositor. Experimental architecture требует отдельного runtime evidence. Исходные точки: `awatcher/watchers/src/watchers.rs`, `aw-qt/aw_qt/manager.py`, `aw-tauri/src-tauri/src/manager.rs`, `aw-notify/src/lease.rs`, `scripts/check_tauri_server.py`, `scripts/package/assert-windows-pe-arch.py`, `scripts/package/host-abi-gate.sh`, [BUILD.md](BUILD.md). Существующий Tauri build всё ещё включает legacy модули; inventory пакета должен доказать native-only. Для optional features сохраняются explicit disabled, custom module args, profile isolation и autostart; ни один профиль не запускается незаметно.
 
 ## C5. Сохранение истории и совместимость обновления
+
+Для первого Windows x64 выпуска обязательны чистая установка с новым plaintext-профилем, изоляция старой установки, проверка путей и восстановление своего профиля. Миграция legacy, SQLCipher и обратный перенос в legacy вне scope первого выпуска. Шаги для переноса истории ниже относятся к отдельному сценарию. [Решения владельца](baseline/DECISIONS.md#уточнение-первого-windows-x64-выпуска)
 
 1. Сохранить исходные refs/commits и manifest лицензий до интеграции. Не переписывать публичную историю, не удалять форки и старые данные на стадии миграции.
 2. Golden corpus, API compatibility, config precedence и SQLite fixtures проходят до первого cutover.

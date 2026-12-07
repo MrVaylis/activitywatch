@@ -1,6 +1,6 @@
 # Метрики, проверка и критерии выпуска
 
-Scope от 07.12.2026: Windows x64 first, Linux следующим этапом, macOS исключена. Целевой API `/api/v1`, полный legacy `/api/0` wire parity не требуется; утверждённые семантические контракты P01–P08 обязательны. Все 209 UI cases остаются в scope. P09, численные бюджеты и оставшиеся denominator требуют отдельного согласования; ни один gate не закрыт самим утверждением scope.
+Первый выпуск — Windows x64 с чистой установкой и отдельным plaintext-профилем. Linux следует отдельным этапом. macOS вне scope. Целевой API `/api/v1`. Обязательны утверждённые семантические контракты P01–P08 и все 209 UI cases. P09 частично согласован. Численные бюджеты и оставшаяся обязательная матрица открыты. [Решения владельца](baseline/DECISIONS.md#уточнение-первого-windows-x64-выпуска)
 
 ## Q0. Правила evidence
 
@@ -42,6 +42,8 @@ Evidence ledger: `requirement_id, case_id, gate_id, required|optional, platform,
 
 ## Q3. Воспроизводимый протокол измерений
 
+Эталон Windows x64 — локальная машина владельца. Измерения и приёмка используют артефакты с `trust-test` и отдельный синтетический профиль. Конфигурация машины и состояние нагрузки фиксируются в evidence до первого baseline.
+
 1. Зафиксировать baseline SHA, candidate SHA, версии Rust/Bun/OS/browser, hardware, RAM, SSD, power plan, antivirus/background load, enabled watchers и конфигурацию. Отключать сбор только в изолированной синтетической среде, не изменять личную установку.
 2. Создать seed-controlled наборы `small=100000`, `medium=1000000`, `large=10000000` events; в каждом зафиксировать бакеты, распределение периодов, типы и размеры payload, даты/DST, SHA-256. Baseline и candidate получают одинаковые независимые копии. Отдельные fixtures для empty, corrupt, migration, large import и privacy.
 3. Замерять минимум: idle 30 мин после 5 мин прогрева, 30 мин scripted activity, 30 мин смены окон/AFK, burst ingest, параллельные query+ingest, импорт/экспорт, startup (≥100 повторов для p95 gate), dashboard/timeline (≥100 холодных и ≥300 прогретых запросов), 72h soak. Холодный — новый процесс/чистый application cache и зафиксированное состояние OS cache; прогретый — тот же предсказуемый cache priming и неизменный fixture. Не смешивать состояние дискового кеша; если очистка OS cache невозможна безопасно, описать ограничение. Длительности и числа повторов — предлагаемый протокол, корректировать с обоснованием по шуму и ресурсам. Меньшие выборки маркировать exploratory, не использовать как надёжный p95 gate без решения о методике.
@@ -66,14 +68,16 @@ M0 фиксирует точные частоты, concurrency, наборы и 
 |---|---|---|
 | G0 | инвентарь, fixtures, baseline, известные расхождения | manifest + hashes + CSV + golden outputs |
 | G1 | dependency graph, paths, config precedence, licence, platform portability | `cargo metadata --locked`, path tests, source audit |
-| G2 | unit/property, parity, полное profile state migration, encrypted/plaintext upgrade/backup/restore, wrong/missing key, ownership, fault injection каждой мутации, concurrency | Rust tests, `PRAGMA integrity_check`, full state manifest/semantic hash, crash log |
+| G2 | unit/property, parity, backup/restore нового plaintext-профиля с WAL, изоляция от legacy, единственный writer, fault injection каждой мутации, concurrency, durable ACK для `insert`/`heartbeat` | Rust tests, `PRAGMA integrity_check`, manifest/semantic hash, crash log |
 | G3 | target v1 route/method/status/error contract, P01–P08 semantics, legacy scope classification, CORS/Origin, malformed/overload/retry, static routing | contract suite + fixture traces, HTTP matrix |
 | G4 | AFK/window/input aggregate, permissions/opt-in, privacy, sleep/resume, OS session, delivery | synthetic replay + добровольный platform smoke |
 | G5 | process lifecycle, tray/CLI, single-instance, autostart, shutdown, memory/CPU | process samples, smoke logs, runtime manifest |
 | G6 | all 209 UI cases traced and accepted on applicable target, Svelte types/unit/Playwright/axe, visual and keyboard, all routes, E2E races, offline/cache, timezone | browser traces/screenshots, test report, bundle manifest |
 | G7 | notify/sync/Tauri feature disabled/enabled, recovery, conflict, WebView, research edition | per-feature tests and packaging evidence |
-| G8 | точный native-only package, architecture/ABI, installer/uninstaller/upgrade/rollback after writes, SQLCipher, cutover/fail-forward rehearsal, RPO/RTO, signed manifest, 72h, load/security | artifact hashes/signature, SBOM, full profile manifest, installer logs, soak CSV, independent review |
+| G8 | точный native-only package, architecture/ABI, clean install и uninstall с сохранением данных, изоляция профилей, backup/restore собственного профиля, signed manifest, 72h, load/security | artifact hashes/signature, SBOM, profile manifest, installer logs, soak CSV, independent review |
 | G9 | actual install of same candidate artifact hash and owner acceptance, recovery preparedness | installed version/hash, anonymized smoke evidence, signed-off checklist |
+
+G2 и G8 приведены для первого Windows x64 выпуска. Миграция legacy-профиля, SQLCipher и обратный перенос новых записей в legacy исключены из обязательной матрицы этого выпуска по [решению владельца](baseline/DECISIONS.md#уточнение-первого-windows-x64-выпуска).
 
 Команды-предложения для будущей реализации (точные имена scripts/targets фиксировать в M1): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` с ограничением jobs/test threads, `bun install --frozen-lockfile`, `bun run check`, `bun run test`, `bun run build`, Playwright с ограниченными workers и сохранением отчётов; текущие `scripts/tests/query_parity/` и packaging tests запускать в отдельном тестовом окружении. Сборка и проверки, требующие сборки, выполняются вручную на `trust-test` по [BUILD.md](BUILD.md). Команды не запускались для этого документа. OS-specific features проверяются по соответствующим платформам, а не безусловным all-features на одной ОС.
 
