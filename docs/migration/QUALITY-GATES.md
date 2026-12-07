@@ -1,5 +1,7 @@
 # Метрики, проверка и критерии выпуска
 
+Scope от 07.12.2026: Windows x64 first, Linux следующим этапом, macOS исключена. Целевой API `/api/v1`, полный legacy `/api/0` wire parity не требуется; утверждённые семантические контракты P01–P08 обязательны. Все 209 UI cases остаются в scope. P09, численные бюджеты и оставшиеся denominator требуют отдельного согласования; ни один gate не закрыт самим утверждением scope.
+
 ## Q0. Правила evidence
 
 Метрики разработаны в духе Data design-kpis: outcome (память, CPU, скорость пользовательского workflow), drivers (число процессов, wakeups, очереди, размер ответа/артефакта), guardrails (долговечность данных, совместимость, безопасность и UX). Цели — предварительные инженерные бюджеты, подлежащие фиксации после M0. В исходном анализе измерялись четыре процесса за 5 секунд: 62,9 МиБ суммарного Working Set, 83,7 МиБ Private Bytes, 0,62% CPU относительно одного логического процессора; 16 логических CPU. Это исторический короткий замер, не статистически надёжный baseline и не результат новой архитектуры. UI отдельно не измерялся. Сумма WS может повторно учитывать общие страницы; Private Bytes не эквивалент физической RAM.
@@ -65,10 +67,10 @@ M0 фиксирует точные частоты, concurrency, наборы и 
 | G0 | инвентарь, fixtures, baseline, известные расхождения | manifest + hashes + CSV + golden outputs |
 | G1 | dependency graph, paths, config precedence, licence, platform portability | `cargo metadata --locked`, path tests, source audit |
 | G2 | unit/property, parity, полное profile state migration, encrypted/plaintext upgrade/backup/restore, wrong/missing key, ownership, fault injection каждой мутации, concurrency | Rust tests, `PRAGMA integrity_check`, full state manifest/semantic hash, crash log |
-| G3 | HTTP route/method/status/error parity, CORS/Origin, malformed/overload/retry, static routing | contract suite + fixture traces, HTTP matrix |
+| G3 | target v1 route/method/status/error contract, P01–P08 semantics, legacy scope classification, CORS/Origin, malformed/overload/retry, static routing | contract suite + fixture traces, HTTP matrix |
 | G4 | AFK/window/input aggregate, permissions/opt-in, privacy, sleep/resume, OS session, delivery | synthetic replay + добровольный platform smoke |
 | G5 | process lifecycle, tray/CLI, single-instance, autostart, shutdown, memory/CPU | process samples, smoke logs, runtime manifest |
-| G6 | Svelte types/unit/Playwright/axe, visual and keyboard, all routes, E2E races, offline/cache, timezone | browser traces/screenshots, test report, bundle manifest |
+| G6 | all 209 UI cases traced and accepted on applicable target, Svelte types/unit/Playwright/axe, visual and keyboard, all routes, E2E races, offline/cache, timezone | browser traces/screenshots, test report, bundle manifest |
 | G7 | notify/sync/Tauri feature disabled/enabled, recovery, conflict, WebView, research edition | per-feature tests and packaging evidence |
 | G8 | точный native-only package, architecture/ABI, installer/uninstaller/upgrade/rollback after writes, SQLCipher, cutover/fail-forward rehearsal, RPO/RTO, signed manifest, 72h, load/security | artifact hashes/signature, SBOM, full profile manifest, installer logs, soak CSV, independent review |
 | G9 | actual install of same candidate artifact hash and owner acceptance, recovery preparedness | installed version/hash, anonymized smoke evidence, signed-off checklist |

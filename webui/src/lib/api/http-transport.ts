@@ -18,6 +18,7 @@ export class HttpApiTransport implements ApiTransport {
       headers,
       body: request.body === undefined ? undefined : JSON.stringify(request.body),
       credentials: 'same-origin',
+      cache: 'no-store',
       redirect: 'error',
       signal: request.signal,
     });

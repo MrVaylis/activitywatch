@@ -18,6 +18,7 @@
   import BucketsPanel from '#lib/components/buckets-panel.svelte';
   import TrendsPanel from '#lib/components/trends-panel.svelte';
   import AppearanceSettings from '#lib/components/appearance-settings.svelte';
+  import QueryExplorer from '#lib/components/query-explorer.svelte';
   import { api } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
   import type { ActivityEvent, BucketMetadata, ServerInfo } from '#lib/api/types.ts';
@@ -236,6 +237,8 @@
   <TrendsPanel requestedHost={route.params?.host} />
 {:else if route.kind === 'buckets'}
   <BucketsPanel />
+{:else if route.kind === 'query'}
+  <QueryExplorer />
 {:else if route.kind === 'settings'}
   <div class="space-y-6">
     <div>

@@ -19,7 +19,7 @@ bun run test:production
 
 ## Текущий транспорт
 
-Интерфейс по умолчанию использует `FixtureTransport` и искусственные записи из `src/lib/api/fixtures.ts`. Он не обращается к ActivityWatch server, внешним AI или источникам личной истории. `HttpApiTransport` реализует типизированный same-origin HTTP transport для будущего подключения, но не подключён к runtime-конфигурации этого scaffold.
+Основные экраны по умолчанию используют `FixtureTransport` и искусственные записи из `src/lib/api/fixtures.ts`. `/query` содержит первый read-only native-срез: по явному запуску `NativeQueryClient` проверяет `/api/v1/info`, принимает только `v1` и `synthetic`, затем отправляет DSL в `/api/v1/query` через same-origin `HttpApiTransport` и проверяет envelope результата. Без native backend запрос завершится явной ошибкой. Этот preflight предназначен для разработки на синтетических данных, а не для авторизации доступа к профилю. Рабочие профили в этом срезе не используются. Редактор, сохранение запросов, таблицы/графики, полный DSL и native static serving требуют дальнейшей реализации и приёмки.
 
 API client содержит abort/latest-response guard по независимым read lanes, ограниченный TTL/LRU cache и profile-scoped cache keys. Activity query использует отдельный scope на потребителя. Bucket reads изолированы по bucket ID. Записи сериализуются по setting key или bucket ID и не отменяются клиентом после dispatch. После любой попытки мутации соответствующий кэш инвалидируется, включая неоднозначный сетевой исход, когда сервер мог применить запись без доставки ответа. Смена профиля отменяет активные чтения и очищает кэш. `RequestState` предоставляет реактивное состояние загрузки для Svelte 5 Runes.
 

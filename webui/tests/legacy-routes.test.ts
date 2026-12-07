@@ -52,6 +52,10 @@ describe('legacy route inventory', () => {
     expect(resolveLegacyRoute('/home/').kind).toBe('home');
   });
 
+  test('exposes the initial native Query Explorer route', () => {
+    expect(resolveLegacyRoute('/query').implemented).toBe(true);
+  });
+
   test('redirects an activity parent to its view while keeping explicit views and implemented fixture routes', () => {
     expect(resolveLegacyRoute('/activity/fixture-host/day/2024-11-04').redirectTo).toBe(
       '/activity/fixture-host/day/2024-11-04/view',

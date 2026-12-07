@@ -1,6 +1,6 @@
 # Полная миграция ActivityWatch
 
-Статус на 03.12.2026: M0 продолжается; подготовлены инвентари, синтетические данные, Windows и изолированный Linux baseline текущих 53 API cases. G0 открыт; полный baseline Q1–Q4, согласованный oracle, scope/denominator и решения владельца остаются обязательными. Существующие коммиты настройки хранилища остаются исходной точкой.
+Статус на 07.12.2026: M0 продолжается; подготовлены инвентари, синтетические данные, Windows и изолированный Linux baseline 53 API cases. P01–P08 и продуктовый scope утверждены: основной `/api/v1`, все 209 UI cases, расширенный Query Explorer, Windows x64 first и последующий Linux. P09, полный baseline Q1–Q4, оставшийся denominator и приёмка G0–G9 открыты. [Решения](baseline/DECISIONS.md), [архитектура](ARCHITECTURE.md), [актуальный backlog](ROADMAP.md).
 
 ## Навигация
 
@@ -13,7 +13,7 @@
 | [QUALITY-GATES.md](QUALITY-GATES.md) | Метрики, протокол измерений, матрица тестов, правила допуска |
 | [RISK-REGISTER.md](RISK-REGISTER.md) | Риски, признаки обнаружения, меры и условия блокировки |
 | [M0 STATUS](baseline/STATUS.md) | Текущие статусы, коммиты, evidence и оставшиеся условия G0 |
-| [G0 decisions](baseline/DECISIONS.md) | Предложения владельцу по историческим API-расхождениям и условия их приёмки |
+| [G0 decisions](baseline/DECISIONS.md) | Утверждённые P01–P08, открытый P09 и критерии приёмки |
 
 Существующая настройка путей описана в [STORAGE.md](../../STORAGE.md), пример — [paths.example.toml](../../paths.example.toml). Они остаются источниками действующего контракта до его проверенной миграции.
 

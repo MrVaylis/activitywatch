@@ -1,6 +1,6 @@
 # Roadmap полной миграции
 
-Статус на 03.12.2026: M0–M7 находятся на разных стадиях незавершённой реализации; M8–M9 запланированы. [Текущие evidence и ограничения](baseline/STATUS.md). G0 открыт, G1 не допущен. Владелец продукта принимает результат каждого release gate. Контрольная точка исходников — `activitywatch@5a71603`, контрольная точка M0 до новых изменений — `3b9553f`.
+Статус на 07.12.2026: M0–M7 находятся на разных стадиях незавершённой реализации; M8–M9 запланированы. [Текущие evidence и ограничения](baseline/STATUS.md). G0–G9 открыты. Владелец продукта принимает результат каждого release gate. Контрольная точка исходников — `activitywatch@5a71603`, контрольная точка M0 до новых изменений — `3b9553f`. Решения владельца от 07.12.2026 — [A1.1](ARCHITECTURE.md#a11-решения-по-scope-от-07122026) и [P01–P09](baseline/DECISIONS.md).
 
 Цель: сохранить функциональность ActivityWatch и совместимость данных, полностью заменить Python/Qt и Rocket в основной поставке на Rust/Axum/Tokio, заменить Vue на Svelte 5/SvelteKit 3/TypeScript/Bun/shadcn-svelte, унифицировать конфигурацию, уменьшить память и нагрузку CPU. Переход проверяемый, с обратимыми контрольными точками. Метрики и правила допуска — [QUALITY-GATES.md](QUALITY-GATES.md); архитектура — [ARCHITECTURE.md](ARCHITECTURE.md); полнота модулей и функций — [COMPATIBILITY.md](COMPATIBILITY.md).
 
@@ -43,7 +43,7 @@ flowchart TD
   M8 --> M9
 ```
 
-Стрелки описывают порядок закрытия gates. Подготовку M3, M4 и M6 можно вести параллельно после фиксации контрактов. M0–M3 лежат на критическом пути интеграции. Календарные сроки определяются после инвентаризации, тестового покрытия и оценки доступности платформ; произвольные оценки времени не являются обещаниями.
+Стрелки описывают порядок закрытия gates. Утверждена параллельная разработка M3 и M6 после фиксации контрактов; M0–M3 лежат на критическом пути интеграции. Ближайшая вертикаль — Axum `/api/v1` → WebUI на синтетических данных. Windows x64 — первая целевая платформа; Linux — последующий этап; macOS исключена из release scope. Все 209 UI cases обязательны. Полная обратная совместимость `/api/0` не требуется; утверждённые семантические контракты P01–P08 остаются обязательными для соответствующих возможностей. P09, полная матрица ресурсов и оставшийся denominator требуют решения. Календарные сроки определяются после инвентаризации, тестового покрытия и оценки доступности платформ.
 
 ## 2. Этапы и backlog
 
@@ -65,7 +65,7 @@ flowchart TD
 - [ ] M1.2 Убрать случайные ссылки на upstream Git и дублирующие копии Web UI в активном сборочном графе. Аудит Cargo/Poetry/Bun lock, updater и сборочных команд; исключить невоспроизводимые ветки/плавающие Git refs. Не удалять старые форки до G9.
 - [ ] M1.3 Выделить aw-config, перенести существующие правила из STORAGE.md, обеспечить единый резолвер путей для data/log/config/cache, shared defaults и per-module overrides; явные ошибки отсутствующего тома, прав и конфликтов. Добавить versioned config schema, проверку и атомарную запись, authoritative source discovery, `AW_ALLOW_EMPTY_DATA` и ownership по физической идентичности БД. Проверить конфликт разных профилей/путей/версий и запрет silent fallback.
 - [ ] M1.4 Описать контракты моделей событий, бакетов, timestamps, heartbeat, статусов/ошибок, сериализации, feature flags и public API; генерировать клиентские типы по контракту. Запретить drift схем.
-- [ ] M1.5 Подготовить ручную матрицу Windows/Linux/macOS с ограничением ресурсов, lint/format/tests, проверкой зависимостей и лицензий, сохранением артефактов. Сборку выполнять на `trust-test` по [BUILD.md](BUILD.md); GitHub Actions запрещены. Недоступные платформы отмечать BLOCKED/NOT_RUN.
+- [ ] M1.5 Подготовить ручную матрицу Windows x64 (первый выпуск) и Linux (последующий этап) с ограничением ресурсов, lint/format/tests, проверкой зависимостей и лицензий, сохранением артефактов. Сборку выполнять на `trust-test` по [BUILD.md](BUILD.md); GitHub Actions запрещены. Недоступные обязательные платформы отмечать BLOCKED/NOT_RUN; macOS вне scope.
 
 **G1:** один согласованный dependency graph; сборка в изоляции получает правильные форкованные зависимости; конфигурационные golden-тесты совпадают; нет незаявленных изменений public contract; проверены пути разных дисков. Сборка и тесты проводятся на этапе реализации, не в текущей документационной задаче.
 
@@ -82,14 +82,14 @@ flowchart TD
 
 ### M3 — Axum/Tokio и Rust клиент
 
-- [ ] M3.1 Создать aw-api на Axum с типизированным состоянием, Router, tower middleware, versioned contract и единым error mapping. Сопоставить каждый маршрут Rocket/Python и поведение JSON, заголовков, CORS, localhost, статусов и методов. Временно сравнивать два сервера на разных тестовых БД/портах.
-- [ ] M3.2 Перенести бакеты, events, heartbeat, query, info, settings, import/export и прочие реально найденные в M0 маршруты; соблюдать семантику идентификаторов, статусов и сортировки. Внешние клиенты проверять без изменений их кода по fixtures. Новые endpoints добавлять отдельно от legacy.
+- [ ] M3.1 Создать aw-api на Axum с типизированным состоянием, Router, tower middleware, основным `/api/v1` и единым error mapping. Сопоставить каждый исторический маршрут с целевой возможностью или явным решением о legacy-адаптере, включая JSON, заголовки, CORS, localhost, статусы и методы. Временно сравнивать серверы на разных синтетических БД/портах.
+- [ ] M3.2 Перенести бакеты, events, heartbeat, query, info, settings, import/export и прочие реально найденные в M0 возможности в `/api/v1`; соблюдать P01–P08, семантику идентификаторов, статусов и сортировки. Проверить собственных потребителей по целевому контракту; legacy wire adapters и тесты внешних клиентов включать по явно заявленному scope.
 - [ ] M3.3 Перенести Rust client/CLI, Python-only transport capabilities, устойчивую offline queue, reconnect и graceful shutdown; различать retryable/terminal error, не повторять запросы с неоднозначным результатом без идемпотентного контракта. Настроить timeout, bounded retry и quotas.
 - [ ] M3.4 Развести тяжёлые/быстрые запросы, лимиты body/response/конкурентности, отмену чтения, backpressure и наблюдаемость без чувствительных payload. Тестировать disconnect, overload, malformed JSON, process restart, database unavailable.
 - [ ] M3.5 Интегрировать один статический Web UI артефакт и правила cache/fallback; release fail-closed при отсутствии manifest. До G6 использовать проверяемый legacy артефакт как временный fixture.
 - [ ] M3.6 Перенести Android JNI entrypoint и Linux readiness after bind, `/pages/{name}`, streaming/multipart, legacy CORS для браузерных расширений, route catchers/Content-Type и корректный порядок auth/Host/Origin. Отдельно сравнить несовпадающие Python/Rust методы; новые лимиты Axum согласовать с текущими контрактами, включая большой импорт.
 
-**G3:** матрица API 100% сопоставлена; обязательные parity cases проходят, известные исключения имеют согласованную классификацию; существующие клиенты/расширения проходят контрактные тесты; restart/retry/load/security tests проходят; API и asset routing проверены. Rocket остаётся эталоном до G8.
+**G3:** 100% возможностей API сопоставлены с целевым контрактом или согласованным решением о legacy scope; обязательные семантические cases и контрактные тесты собственных потребителей проходят; restart/retry/load/security tests проходят; API и asset routing проверены. Rocket остаётся эталоном до G8.
 
 ### M4 — Rust сборщики
 
@@ -97,7 +97,7 @@ flowchart TD
 - [ ] M4.2 Перенести AFK semantics: threshold, status transitions, корректность времени и resume/lock; исключить переполнение таймеров и искусственные интервалы после сна. Проверки на синтетических событиях и добровольном локальном smoke.
 - [ ] M4.3 Перенести window semantics и фильтры по приложению/названию; обработать отсутствие активного окна, смену сеанса, Unicode, redaction и исключения. При исключении не сохранять связанный URL или чувствительные поля. Обеспечить паузу и opt-out.
 - [ ] M4.4 Перенести опциональный input watcher только как агрегированные показатели собственной активности. Запрещено сохранять символы, последовательности клавиш, буфер обмена или перехватывать чужие сеансы. Разрешения и включение явно видимы. Неподдерживаемые платформы сообщают статус.
-- [ ] M4.5 Переиспользовать awatcher для Linux X11/Wayland; инвентаризировать Windows/macOS адаптеры и ограничения композиторов/permissions. Единая матрица поддерживаемых платформ, session lifecycle, события времени, bounded delivery.
+- [ ] M4.5 Реализовать и проверить Windows x64 adapters; для последующего Linux этапа переиспользовать awatcher X11/Wayland. Единая матрица поддерживаемых платформ, ограничения permissions, session lifecycle, события времени, bounded delivery.
 - [ ] M4.6 Сравнить polling/event-driven подходы на синтетической нагрузке, измерить latency событий и wakeups, выбрать адаптивный polling только где требуется. Сборщик не создаёт поток/клиент на каждое событие.
 
 **G4:** эквивалентность событий на golden сценариях, отсутствие ложных/пропущенных переходов в обязательных сценариях, проверены permission denied, lock/sleep/resume, privacy filters, пауза и остановка. Функции каждой заявленной платформы проходят platform smoke в изолированных тестовых профилях/сессиях; неподтверждённые функции не маркируются supported. Реальная пользовательская установка остаётся G9.
@@ -122,7 +122,7 @@ flowchart TD
 - [ ] M6.6 Проверить production assets, refresh deep links, 404 API/asset, offline/reload, mismatch версии, service worker/cache invalidation (если используется), CSP. Playwright Chromium/Firefox/WebKit + WebView2, axe и ручная keyboard/visual acceptance.
 - [ ] M6.7 Закрыть дополнительные подтверждённые маршруты `/trends`, `/report`, `/query`, `/alerts`, `/timespiral`, `/stopwatch`, `/work-report`, `/billing`, `/analysis/activity`, `/search`, `/graph`, `/dev`, settings deep links и legacy category-builder redirect. Сверить сохранённые пользовательские dashboard views, локализации, custom pages, Android/Tauri bridges. Любые внешние AI/сетевые функции требуют явного пользовательского включения и безопасного контракта передачи данных; тесты используют только синтетические записи.
 
-**G6:** все функции M0 имеют реализацию и тест либо утверждённое исключение; 100% обязательных E2E проходят на чистом профиле; нет известных P0/P1; сроки API/UI и bundle/heap бюджеты проверены; UX принят владельцем по screenshots/реальным рендерам перед удалением Vue. Standalone Bun server — отдельный WebUI-таргет; основная native-поставка сохраняет Axum и статический артефакт без дополнительного процесса Bun.
+**G6:** все 209 UI cases M0 имеют реализацию и обязательную проверку; 100% обязательных E2E проходят на чистом синтетическом профиле; нет известных P0/P1; сроки API/UI и bundle/heap бюджеты проверены; UX принят владельцем по screenshots/реальным рендерам перед удалением Vue. Query Explorer включает расширенный функционал A1.1. Standalone Bun server — таргет разработки и проверок; основная native-поставка сохраняет Axum и статический артефакт без дополнительного процесса Bun.
 
 ### M7 — дополнительные модули
 
@@ -136,7 +136,7 @@ flowchart TD
 
 ### M8 — выпуск, оптимизация и hardening
 
-- [ ] M8.1 Объединить production packaging: Windows installer/portable, macOS signed/notarized bundle, Linux packages согласно текущим поддерживаемым форматам. Мигрировать release workflow, архитектурные и ABI gates, updater manifest; удалить ссылки на чужие релизы в собственной поставке.
+- [ ] M8.1 Объединить production packaging: Windows x64 installer/portable, затем Linux packages согласно согласованным форматам. Мигрировать ручной release workflow, архитектурные и ABI gates, updater manifest; удалить ссылки на чужие релизы в собственной поставке. macOS вне scope.
 - [ ] M8.2 Проверить clean install, upgrade на копии старого профиля, отдельные диски и отсутствие диска, шифрование, полную state manifest сверку, перезапуск после частичной миграции, crash на переходах A4.1, rollback после новых insert/update/delete/settings/heartbeat либо утверждённый fail-forward, RPO/RTO, uninstall с сохранением данных по умолчанию. Не изменять живую установку без согласования владельца.
 - [ ] M8.3 Выполнить полную матрицу G0–G7, fuzz/property, concurrency, fault injection, malformed input, security/privacy, 72h soak, resource profiling и performance comparisons. Документировать версии и полный лог, отделять измеренное от прогнозов.
 - [ ] M8.4 Сформировать точный подписанный native-only candidate без Python/Qt/Rocket/Vue runtime; проверить lockfiles, release artifact hashes, SBOM/лицензии, подписи, provenance, UI/API manifest, отсутствие лишних runtime dependencies и resource limits. Legacy reference harness и старый installer сохранить отдельно; применимость rollback подтверждается A4.1, а не наличием installer. G9 принимает те же artifact hashes; любое изменение кандидата требует повторения затронутых gates.
@@ -160,13 +160,38 @@ flowchart TD
 |---|---|---|
 | Предыдущие изменения storage | DONE (локально) | root `5a71603`, 18 рекурсивных gitlinks без расхождений |
 | Документация проекта | DOCS_ONLY | этот набор документов, проверка Markdown и Git |
-| M0 | IN_PROGRESS | [STATUS.md](baseline/STATUS.md), 18 проверенных исторических gitlinks, по 53 Windows и изолированных Linux runtime-ответа Python и Rocket; состав 37 различий воспроизведён. Полный baseline Q1–Q4, решения P01–P09 и утверждение scope/denominator остаются открытыми |
+| M0 | IN_PROGRESS | [STATUS.md](baseline/STATUS.md), 18 проверенных исторических gitlinks, по 53 Windows и изолированных Linux runtime-ответа Python и Rocket; состав 37 различий воспроизведён. P01–P08 и продуктовый scope утверждены, P09, полный baseline Q1–Q4 и оставшийся denominator открыты |
 | M1 | IN_PROGRESS | root workspace, `aw-config`, contracts и ручная матрица проверок частично реализованы; G1 OPEN |
 | M2 | IN_PROGRESS | обе legacy SQLite-схемы через явный путь, повтор по закреплённому источнику, транзакционный rollback, сохранение кратности событий и порядка совпадающих Peewee-интервалов. Full profile, ID mapping, SQLCipher и query parity открыты |
-| M3 | IN_PROGRESS | отдельный read-only `/api/v1` slice, отказ при SQLite sidecars и неподдерживаемом encryption; legacy API parity и durable writes впереди |
+| M3 | IN_PROGRESS | отдельный read-only `/api/v1` slice, отказ при SQLite sidecars и неподдерживаемом encryption; target semantic parity, явная карта legacy scope и durable writes впереди |
 | M4–M5 | PARTIAL | Linux `awatcher --features bundle` собран и проверен в историческом CI на прежних pins. Актуальные pins требуют ручной проверки на trust-test; native collectors, CLI, tray и runtime ещё требуют интеграции |
-| M6 | IN_PROGRESS | fixture-backed activity, timeline, search, buckets, reports и trends, UTC ranges, AFK и export. Один browser smoke выполнен. Полный UI, DST и legacy/runtime E2E открыты |
+| M6 | IN_PROGRESS | fixture-backed activity, timeline, search, buckets, reports и trends, UTC ranges, AFK и export. 35/35 historical unit tests на `071f6db`; Query Explorer v1 slice в разработке. Полный UI, DST и runtime E2E открыты |
 | M7 | PARTIAL | Tauri ожидает готовность единственного writer. Windows harness Tauri и notify tests прошли после обновления pin. Sync, desktop/notification runtime и платформенная матрица открыты |
 | M8–M9 | PLANNED | release candidate, нагрузка, rollback и live acceptance |
 
 Шаблон записи задачи: `ID / status / owner / dependencies / commit / command+exit code / artifact / residual risk / gate decision`. Статус меняется по доказательствам, а не по наличию кода. Приёмка каждого этапа сверяется с [QUALITY-GATES.md](QUALITY-GATES.md).
+
+## 4. Актуальный backlog на 07.12.2026
+
+Чекбоксы M0–M9 обозначают завершение полного acceptance пункта. `PARTIAL` — реализованы отдельные deliverables; `TESTED` — конкретные проверки подтверждены на указанной ревизии; `PLANNED` — завершение не подтверждено; `BLOCKED` — установлен конкретный blocker. Все 55 исходных задач сохраняются; ни один gate не закрывается автоматически.
+
+| Задачи | Статус и ближайший deliverable | Evidence |
+|---|---|---|
+| M0.1–M0.2 | PARTIAL: source pins, 53 исторических API cases; P01–P08 утверждены; разметить target API scope | [SOURCES](baseline/SOURCES.md), [API](baseline/API.md), [DECISIONS](baseline/DECISIONS.md) |
+| M0.3 | PARTIAL/TESTED: инвентарь 209 UI cases подтверждён; каждый case требует target trace и acceptance | [UI](baseline/UI.md), `4f38e73` |
+| M0.4 | PARTIAL/TESTED: генерация fixtures 100k/1m/10m подтверждена; runtime и peak memory/disk NOT_RUN | [FIXTURES](baseline/FIXTURES.md), `7afb746` |
+| M0.5–M0.6 | PARTIAL: исторические benchmark/harness; полная изолированная матрица Q1–Q4 и свежие pins открыты | [BENCHMARKS](baseline/BENCHMARKS.md), [STATUS](baseline/STATUS.md) |
+| M0.7 | PARTIAL: Windows-first и UI scope утверждены; P09, profile manifest, бюджеты и общий denominator открыты | [DECISIONS](baseline/DECISIONS.md), [PROFILE](baseline/PROFILE.md) |
+| M1.1–M1.5 | PARTIAL: workspace, aw-config, aw-contracts и промежуточный ADR; graph/licensing, актуальные сборки и Windows acceptance открыты | [ADR-001](ADR-001.md), [STATUS](baseline/STATUS.md) |
+| M2.1–M2.6 | PARTIAL: существующие Rust crates, synthetic migration slices, read-only snapshot; durable writes, ID, SQLCipher и recovery открыты | [STATUS](baseline/STATUS.md), [PROFILE](baseline/PROFILE.md); P09 |
+| M3.1–M3.2, M3.4 | PARTIAL: восемь read-only v1 endpoints, bounded query и первый WebUI client с mock contract tests; реальный runtime E2E и прочие API cases открыты | `apps/aw-engine`, `webui/src/lib/api/native-query.ts`, [STATUS](baseline/STATUS.md) |
+| M3.3, M3.5–M3.6 | PLANNED/PARTIAL: legacy компоненты существуют; target client/lifecycle, static delivery и применимые адаптеры требуют integration evidence | [PARITY-MATRIX](PARITY-MATRIX.md) |
+| M4.1–M4.6, M5.1–M5.5 | PARTIAL/PLANNED: исторический awatcher и lifecycle компоненты; Windows native acceptance и двухпроцессная модель открыты | [STATUS](baseline/STATUS.md), [COMPATIBILITY](COMPATIBILITY.md) |
+| M6.1–M6.3 | PARTIAL/TESTED: fixture UI, TTL/LRU, abort/latest-wins и reset; 42/42 unit tests на candidate tree `70c5b7e`, 6/6 native-query tests, обе сборки; native runtime E2E открыт | [STATUS](baseline/STATUS.md) |
+| M6.4 | PARTIAL/BLOCKED: benchmark artifacts проверены; Chromium Extension предыдущего прогона недоступен; CPU/RAM/VRAM изолированного WebUI и Q3 не подтверждены | [STATUS](baseline/STATUS.md), [QUALITY-GATES](QUALITY-GATES.md) |
+| M6.5–M6.6 | PARTIAL: fixture export, settings, 28 HTTP smoke routes; UI mutations, round-trip, browser/WebView/security/a11y требуют проверок | [STATUS](baseline/STATUS.md) |
+| M6.7 | PARTIAL: первый Query Explorer (`/query`, UTC range, DSL, execute/cancel, JSON preview) реализован и проверен на уровне client/unit/build; advanced editor, таблицы/графики, history/export/profiling и все применимые 209 cases требуют acceptance | [UI](baseline/UI.md), [A1.1](ARCHITECTURE.md#a11-решения-по-scope-от-07122026), [STATUS](baseline/STATUS.md) |
+| M7.1–M7.5 | PARTIAL/PLANNED: существующие notify/sync/Tauri; target integration, optional features и platform tests открыты | [PARITY-MATRIX](PARITY-MATRIX.md) |
+| M8.1–M8.5, M9.1–M9.3 | PLANNED: подписанный Windows x64 candidate, 72h soak, backup/rollback, owner acceptance | [QUALITY-GATES](QUALITY-GATES.md), [RECOVERY](RECOVERY.md) |
+
+Последовательность ближайших работ: (1) same-origin static delivery Axum и реальный synthetic E2E для уже реализованного Query Explorer; (2) привязка activity views к v1 без fixture IDs, с явным контрактом диапазона/объёма, идентичности и ошибок; (3) расширение Query Explorer по A1.1 и трассировка всех 209 UI cases; (4) отдельные durability и migration slices после решений P09. Проверки проводятся вручную на trust-test по BUILD, на синтетических данных. G0–G9 остаются OPEN.

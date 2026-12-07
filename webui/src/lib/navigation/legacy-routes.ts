@@ -108,7 +108,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
   if (normalizedPath === '/report')
     return route('report', 'Отчёты', 'Сводка и экспорт синтетической активности', true);
   if (normalizedPath === '/query')
-    return route('query', 'Query explorer', 'Исследование Query DSL');
+    return route('query', 'Query explorer', 'Исследование Query DSL на синтетическом native API', true);
   if (normalizedPath === '/alerts')
     return route('alerts', 'Уведомления', 'Состояния и правила уведомлений');
   if (normalizedPath === '/timespiral')
