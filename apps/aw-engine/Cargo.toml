@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+embedded-webui = ["dep:percent-encoding"]
+
 [dependencies]
 axum = "0.8"
 aw-config = { path = "../../crates/aw-config" }
@@ -14,9 +17,13 @@ aw-models = { path = "../../aw-server-rust/aw-models" }
 aw-query = { path = "../../aw-server-rust/aw-query" }
 chrono = "0.4"
 dirs = "6"
+percent-encoding = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[build-dependencies]
+serde_json.workspace = true
 
 [dev-dependencies]
 rusqlite = "0.37"

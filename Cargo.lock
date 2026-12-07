@@ -80,6 +80,7 @@ dependencies = [
  "axum",
  "chrono",
  "dirs",
+ "percent-encoding",
  "rusqlite",
  "serde",
  "serde_json",

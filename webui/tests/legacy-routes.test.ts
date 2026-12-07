@@ -56,6 +56,19 @@ describe('legacy route inventory', () => {
     expect(resolveLegacyRoute('/query').implemented).toBe(true);
   });
 
+  test('limits the SPA fallback to paths present in its inventory', () => {
+    for (const path of [
+      '/api/v1/query',
+      '/_app/immutable/missing.js',
+      '/settings/unknown',
+      '/settings/general/extra',
+      '/buckets/fixture-window/extra',
+      '/buckets/a%2Fb',
+    ]) {
+      expect(resolveLegacyRoute(path).kind).toBe('not-found');
+    }
+  });
+
   test('redirects an activity parent to its view while keeping explicit views and implemented fixture routes', () => {
     expect(resolveLegacyRoute('/activity/fixture-host/day/2024-11-04').redirectTo).toBe(
       '/activity/fixture-host/day/2024-11-04/view',

@@ -24,6 +24,9 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
+#[cfg(feature = "embedded-webui")]
+mod webui;
+
 const API_VERSION: &str = "v1";
 const DATA_MODE: &str = "synthetic";
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
@@ -180,9 +183,9 @@ pub fn open_read_only_datastore(path: String) -> io::Result<Datastore> {
     Ok(datastore)
 }
 
-/// Router v1 не монтирует legacy API и не имеет SPA/static fallback.
+/// Router v1 обслуживает встроенный WebUI при сборке с `embedded-webui`.
 pub fn router(state: AppState, port: u16) -> Router {
-    Router::new()
+    let app = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/info", get(info))
         .route("/api/v1/buckets", get(list_buckets))
@@ -196,9 +199,12 @@ pub fn router(state: AppState, port: u16) -> Router {
             "/api/v1/buckets/{bucket_id}/events/{event_id}",
             get(get_event),
         )
-        .route("/api/v1/query", post(query))
-        .fallback(not_found)
-        .method_not_allowed_fallback(method_not_allowed)
+        .route("/api/v1/query", post(query));
+    #[cfg(feature = "embedded-webui")]
+    let app = app.fallback(webui::serve);
+    #[cfg(not(feature = "embedded-webui"))]
+    let app = app.fallback(not_found);
+    app.method_not_allowed_fallback(method_not_allowed)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state.request_slots),
@@ -632,6 +638,7 @@ fn bounded_json_response<T: Serialize>(payload: &T) -> Result<Response, ApiError
     Ok(response)
 }
 
+#[cfg(not(feature = "embedded-webui"))]
 async fn not_found() -> ApiError {
     ApiError::not_found()
 }
@@ -821,13 +828,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn router_exposes_only_the_versioned_api() {
+    async fn router_preserves_versioned_api_and_uses_configured_root() {
         let state = test_state().await;
         let app = router(state.clone(), TEST_PORT);
 
         let root = send(&app, Method::GET, "/", "", TEST_HOST, None).await;
-        assert_eq!(root.status(), StatusCode::NOT_FOUND);
-        assert_eq!(response_json(root).await["error"]["code"], "not_found");
+        #[cfg(not(feature = "embedded-webui"))]
+        {
+            assert_eq!(root.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response_json(root).await["error"]["code"], "not_found");
+        }
+        #[cfg(feature = "embedded-webui")]
+        {
+            assert_eq!(root.status(), StatusCode::OK);
+            assert_eq!(root.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+        }
 
         let legacy = send(&app, Method::GET, "/api/0/info", "", TEST_HOST, None).await;
         assert_eq!(legacy.status(), StatusCode::NOT_FOUND);

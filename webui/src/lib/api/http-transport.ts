@@ -5,7 +5,7 @@ export class HttpApiTransport implements ApiTransport {
   constructor(
     private readonly baseUrl = '/api',
     private readonly bearerToken?: string,
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = fetch.bind(globalThis),
   ) {}
 
   async request<T>(request: ApiRequest): Promise<T> {

@@ -1,3 +1,5 @@
+import uiPaths from './ui-paths.json';
+
 export type LegacyRouteKind =
   | 'home'
   | 'activity'
@@ -38,6 +40,8 @@ const settingsGroups = new Set([
   'notifications',
 ]);
 
+const uiPathSegments = uiPaths.map((pattern) => pattern.slice(1).split('/'));
+
 function route(
   kind: LegacyRouteKind,
   title: string,
@@ -50,16 +54,28 @@ function route(
 
 export function resolveLegacyRoute(pathname: string): LegacyRoute {
   const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
-  const segments = normalizedPath
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch {
-        return segment;
-      }
-    });
+  const rawSegments = normalizedPath.slice(1).split('/');
+  const segments = rawSegments.map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return '';
+    }
+  });
+  const knownPath = uiPathSegments.some(
+    (parts) =>
+      parts.length === rawSegments.length &&
+      parts.every((part, index) =>
+        part.startsWith(':') ? validParameter(segments[index]) : part === rawSegments[index],
+      ),
+  );
+  if (!knownPath) {
+    return route(
+      'not-found',
+      'Страница не найдена',
+      'Путь отсутствует в инвентаре legacy-маршрутов',
+    );
+  }
   const [first, second] = segments;
 
   if (normalizedPath === '/home') {
@@ -108,7 +124,12 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
   if (normalizedPath === '/report')
     return route('report', 'Отчёты', 'Сводка и экспорт синтетической активности', true);
   if (normalizedPath === '/query')
-    return route('query', 'Query explorer', 'Исследование Query DSL на синтетическом native API', true);
+    return route(
+      'query',
+      'Query explorer',
+      'Исследование Query DSL на синтетическом native API',
+      true,
+    );
   if (normalizedPath === '/alerts')
     return route('alerts', 'Уведомления', 'Состояния и правила уведомлений');
   if (normalizedPath === '/timespiral')
@@ -125,9 +146,15 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
   }
   if (first === 'settings' && (second === undefined || settingsGroups.has(second))) {
     const group = second ?? 'general';
-    return route('settings', 'Настройки', 'Параметры интерфейса и локального профиля', group === 'appearance', {
-      group,
-    });
+    return route(
+      'settings',
+      'Настройки',
+      'Параметры интерфейса и локального профиля',
+      group === 'appearance',
+      {
+        group,
+      },
+    );
   }
   if (normalizedPath === '/category-builder') {
     return route(
@@ -153,4 +180,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
     return route('dev', 'Разработка', 'Диагностические инструменты интерфейса');
 
   return route('not-found', 'Страница не найдена', 'Путь отсутствует в инвентаре legacy-маршрутов');
+}
+function validParameter(value: string): boolean {
+  return value !== '' && value !== '.' && value !== '..' && !/[\\/\x00-\x1f\x7f]/.test(value);
 }

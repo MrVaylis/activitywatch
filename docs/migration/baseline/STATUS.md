@@ -113,3 +113,39 @@ Root `aba360d5bf62d3bae32e67693c0f75fe35cbc08c` удалил GitHub Actions и �
 Ручная проверка 07.12.2026 на trust-test, изолированный checkout: base `071f6db15b19bb72420b98fa125e4c7479f1551b`, проверенный candidate tree `70c5b7ee49c3b267f88fc0589079ecbc56aaca6a`, subtree `webui` `b2cf5f62ee768c1bda64ff06eebeec07ed345c64`. Bun 1.4.5, Node 22.23.5. `bun install --frozen-lockfile`, `bun run check` (0 errors / 0 warnings), `bun test tests/native-query.test.ts` (6/6), `bun test` (42/42, 213 assertions), `bun run build`, `bun run build:static`, `bun run test:production` (28 HTTP routes) — exit 0. Все 98 SHA-256 артефактов перепроверены. Evidence: `/tmp/aw-query-20261207-FHHod6/evidence`. Проверки native-query используют mock transport; smoke подтверждает HTTP-маршруты и сборку, не browser acceptance. Документация дополнена после проверки без изменения проверенного WebUI subtree. Rust workspace, submodules и browser E2E в этом прогоне NOT_RUN.
 
 G0–G9 OPEN, `RELEASE_NO_GO`. Текущие статусы 55 задач — в [ROADMAP](../ROADMAP.md#4-актуальный-backlog-на-07122026). Следующая вертикаль — same-origin static delivery и синтетический Axum ↔ WebUI E2E; v1 ограничивает events сотней записей и требует явного контракта диапазонов до подключения activity views.
+
+## Срез 07.12.2026 — встроенный WebUI и native Query Explorer
+
+Feature `embedded-webui` включает статическую сборку SvelteKit в `aw-engine`.
+Axum применяет общий с WebUI список маршрутов и действующие проверки Host и
+Origin. Известные страницы и ресурсы доступны на одном loopback origin с
+`/api/v1`. Кэширование проверено для HTML, version manifest, favicon и
+хешированных JS/CSS. API-only сборка также проверена.
+
+На `trust-test` использован отдельный checkout `0cb5a67dd802e715888289b0a0aa57bce4afadbc`
+(tree `5e72bb0a2acd5b2fb05cb75431121c5813339bf1`) от `1fff0c7` и 18
+рекурсивных закреплённых сабмодулей. WebUI собран из идентичного набора исходников
+в `463a0787414849a42d2d034e619b36b767f79f73`. Rust 1.99.0, Bun 1.4.5,
+Node 22.23.5, Chromium 158.0.8127.36, Playwright Core 1.61.1.
+Evidence и SHA-256 артефактов — `/tmp/aw-native-20261207-qC2TYT/evidence`.
+
+| Проверка | Результат |
+|---|---|
+| Workspace без UI feature, `cargo test --locked --offline --jobs 1 --workspace -- --test-threads=1` | 38 PASS |
+| `cargo test --locked --offline --jobs 1 -p aw-engine --features embedded-webui -- --test-threads=1` | 16 PASS |
+| `cargo build -p aw-engine --features embedded-webui` | PASS со статикой. Без статики ожидаемая ошибка сборки, exit 101 |
+| Clippy `aw-engine --all-targets --features embedded-webui -- -D warnings`, rustfmt затронутых Rust-файлов | PASS |
+| Frozen install, `bun run check`, `bun test`, standalone/static builds, `bun run test:production` | 0 ошибок/предупреждений, 43 PASS / 219 assertions, 28 HTTP routes, 98 хешей подтверждены |
+| `node scripts/tests/migration_webui/native_smoke.mjs` | 37 HTTP маршрутов, GET/HEAD/304/404/405, Host/Origin и успешный browser E2E |
+| Источники зависимостей и отсутствие GitHub Actions | PASS в корне и по применимым рекурсивным проверкам |
+
+Первый browser E2E обнаружил ошибку привязки `fetch`. После исправления
+Chromium открыл и перезагрузил `/query`, получил оба ожидаемых synthetic
+events через `/api/v1/query` и отобразил JSON. Некорректный DSL вернул 422
+и видимое сообщение об ошибке. Проверка прошла на headless Chromium с
+реальным Axum из пустого временного каталога. Тестовые процессы завершены.
+
+Windows x64, ресурсы, browser/WebView matrix, полные 209 UI cases, custom
+pages и пользовательские профили в этом срезе не проверялись. Диапазон и
+объём events v1 остаются следующим контрактом перед подключением экранов
+активности. M3/M6 остаются PARTIAL, G0–G9 OPEN, `RELEASE_NO_GO`.

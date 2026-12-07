@@ -30,10 +30,24 @@ SQLCipher в текущем slice не реализован; наличие `AW_
 | GET | `/api/v1/buckets/{bucket_id}/events/{event_id}` | один event |
 | POST | `/api/v1/query` | read-only Query DSL поверх синтетического datastore |
 
-Все остальные пути возвращают JSON 404, неподдерживаемый метод известного
+Неизвестные API-пути возвращают JSON 404, неподдерживаемый метод известного
 пути — JSON 405. Legacy `/api/0` пока не объявляется реализованным или
 совместимым. Контракт ответов v1 намеренно отделён от baseline API, поскольку
 runtime golden для legacy endpoints ещё не получены.
+
+## Встроенный WebUI
+
+Сборка aw-engine с Cargo feature `embedded-webui` включает статический WebUI
+из `webui/build/` в исполняемый файл. Соберите его командой `bun run build:static`
+в том же checkout до запуска Cargo. Для запуска достаточно бинарника. Axum
+обслуживает `/`, известные маршруты WebUI и выбранные ресурсы на том же loopback
+origin, что и `/api/v1`. При стандартной сборке без feature доступен только API.
+
+HTML, favicon и `/_app/version.json` поддерживают условные GET/HEAD по ETag.
+Хешированные ресурсы в `/_app/immutable/` имеют годовой срок кэширования.
+Отсутствующие ресурсы и неизвестные маршруты получают JSON 404. Стандартные
+проверки Host и Origin применяются и к UI. Query Explorer обращается к реальному
+`/api/v1` в синтетическом режиме. Экраны активности пока используют fixture transport.
 
 ## Границы
 
@@ -50,6 +64,6 @@ runtime golden для legacy endpoints ещё не получены.
 - с `AW_ENGINE_DB_PATH` открывается только существующая совместимая БД в
   read-only режиме, без миграций и создания файлов.
 
-Приложение входит в корневой Cargo workspace. Для локальной проверки
-используйте `cargo test -p aw-engine`. Команда не запускает сборщики
-ActivityWatch и не открывает пользовательский профиль.
+Приложение входит в корневой Cargo workspace. Сборка и проверки выполняются
+вручную на `trust-test` по [BUILD.md](../../docs/migration/BUILD.md).
+Команда `cargo test -p aw-engine` проверяет API без пользовательского профиля.

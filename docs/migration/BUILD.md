@@ -40,7 +40,39 @@ bun run build:static
 bun run test:production
 ```
 
-Сохранить версии инструментов, журнал и SHA-256 файлов обоих артефактов. `build-bun/` — standalone WebUI с официальным Bun adapter, `build/` — статический frontend для native runtime. Production smoke использует временный loopback-порт, проверяет HTTP-контракты маршрутов и наличие файлов embedded-сборки, после чего завершает сервер. Для browser/E2E-проверок применять синтетические данные и изолированные браузерные профили. Полная legacy parity, интеграция с native API и платформенная приёмка остаются отдельными проверками G6.
+Сохранить версии инструментов, журнал и SHA-256 файлов обоих артефактов. `build-bun/` — standalone WebUI с официальным Bun adapter, `build/` — статический frontend для native runtime. Production smoke использует временный loopback-порт, проверяет HTTP-контракты маршрутов и наличие файлов embedded-сборки, после чего завершает сервер. Для browser/E2E-проверок применять синтетические данные и изолированные браузерные профили. Полная legacy parity, интеграция экранов активности с native API и платформенная приёмка остаются отдельными проверками G6.
+
+## Встроенный WebUI и Query Explorer (M3/M6)
+
+Из корня того же изолированного checkout на `trust-test` после `bun run build:static`:
+
+```bash
+export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
+cargo test -p aw-engine --locked --jobs 1 -- --test-threads=1
+cargo test -p aw-engine --features embedded-webui --locked --jobs 1 -- --test-threads=1
+cargo build -p aw-engine --features embedded-webui --locked --jobs 1
+```
+
+Для браузерного smoke укажите абсолютный путь к Chromium на `trust-test` в
+`AW_CHROMIUM` и к `playwright-core/index.mjs` в `AW_PLAYWRIGHT`.
+Установите инструменты в отдельный каталог проверок. Использованные версии
+запишите в evidence. Пример для `playwright-core` 1.61.1 и стандартного каталога `target/`:
+
+```bash
+npm install --prefix "$tools" --no-audit --no-fund playwright-core@1.61.1
+export AW_PLAYWRIGHT="$tools/node_modules/playwright-core/index.mjs"
+timeout -k 10s 90s node scripts/tests/migration_webui/native_smoke.mjs \
+  target/debug/aw-engine "$evidence/query-explorer.png"
+sha256sum target/debug/aw-engine > "$evidence/native-artifacts.sha256"
+```
+
+Smoke запускает бинарник из пустого временного каталога с изолированным HOME/XDG,
+собственным loopback-портом и синтетическим in-memory datastore. Скрипт проверяет
+HTTP-маршруты, кэширование и ограничения хоста, затем выполняет Query DSL из
+интерфейса Chromium и сверяет данные и состояние ошибки. Он завершает Chromium
+и engine. Запись screenshot опциональна. Для API-only сборки статический artifact
+не нужен. Для сборки с `embedded-webui` используйте чистый `webui/build/` от
+той же ревизии. Отсутствие обязательных файлов останавливает Cargo.
 
 ## Исторический API baseline (G0)
 
