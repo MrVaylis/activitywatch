@@ -1,0 +1,11 @@
+{
+  "name": "aw-watcher-obsidian",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "scripts": {
+    "check": "node --check main.js",
+    "test": "node --test test/*.test.cjs"
+  },
+  "engines": { "node": ">=22" }
+}

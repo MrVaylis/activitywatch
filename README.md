@@ -280,6 +280,8 @@ ActivityWatch comes pre-installed with two watchers:
  - `aw-watcher-afk` tracks the user active/inactive state from keyboard and mouse input
  - `aw-watcher-window` tracks the currently active application and its window title.
 
+This fork also includes an optional, independently implemented desktop [Obsidian watcher](aw-watcher-obsidian/README.md). Install it inside an Obsidian vault and explicitly enable local tracking. It reports editor activity through the standard ActivityWatch API without requiring a background process or npm dependencies.
+
 There are lots of other watchers for ActivityWatch which can track more types of activity. Like `aw-watcher-web` which tracks time spent on websites, multiple editor watchers which track spent time coding, and many more! A full list of watchers can be found in [the documentation](https://docs.activitywatch.net/en/latest/watchers.html).
 
 ### Libraries

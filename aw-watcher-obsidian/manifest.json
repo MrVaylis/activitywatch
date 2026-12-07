@@ -1,0 +1,9 @@
+{
+  "id": "aw-watcher-obsidian",
+  "name": "ActivityWatch for Obsidian",
+  "version": "0.1.0",
+  "minAppVersion": "1.15.1",
+  "description": "Optional local ActivityWatch integration for time spent in Markdown notes.",
+  "author": "ActivityWatch contributors",
+  "isDesktopOnly": true
+}

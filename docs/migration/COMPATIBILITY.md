@@ -25,6 +25,8 @@
 
 Все 18 экземпляров сабмодулей: aw-client, aw-core, aw-notify, aw-qt, aw-qt/media, aw-server, aw-server/aw-webui, aw-server/aw-webui/media, aw-server-rust, aw-server-rust/aw-webui, aw-server-rust/aw-webui/media, aw-tauri, aw-tauri/aw-webui, aw-tauri/aw-webui/media, aw-watcher-afk, aw-watcher-input, aw-watcher-window, awatcher. В M0 также проверить проекты/модули, доступные в установленном дистрибутиве, но отсутствующие в перечисленных gitlinks, включая внешние browser watchers. Не считать их автоматически перенесёнными. Внешние расширения сохраняют браузерный код и стандартный протокол; перенос core на Rust не требует менять их без необходимости.
 
+Отдельный исходный модуль [`aw-watcher-obsidian`](../../aw-watcher-obsidian/README.md) добавлен в корневое дерево без gitlink: optional desktop plugin с `app.editor.activity` heartbeat и отдельными zero-duration lifecycle events. Публичный wire ориентирован на действующие Python/Rocket `/api/0`. Совместимость с Axum зависит от M3.2 (маршруты записи, переход на `/api/v1`) и подтверждения G2/G3, а совместимость с реальным Obsidian 1.15.1/1.16.0 требует отдельной платформенной приёмки. Модуль не включается в общий дистрибутив автоматически и не меняет исторический denominator G0.
+
 ## C2. Контракты серверного ядра
 
 | Контракт | Что инвентаризировать в M0 | Приёмочный сценарий |
