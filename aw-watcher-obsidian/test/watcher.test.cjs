@@ -32,7 +32,7 @@ function load(owner = makeWindow(), DateClass = Date) {
   const mod = { exports: {} };
   const obsidian = { Plugin, TFile, TFolder, PluginSettingTab: class {}, Notice: class {}, MarkdownView: class {} };
   const evaluate = new Function('require', 'module', 'window', 'Date',
-    `${source}\nreturn { ActivityWatchPlugin, LocalClient, parseSettings, noteData, changeData, bucketIds, isVaultRelativePath };`);
+    `${source}\nreturn { ActivityWatchPlugin, LocalClient, parseSettings, parseExclusions, noteData, changeData, bucketIds, isVaultRelativePath };`);
   return evaluate(name => name === 'obsidian' ? obsidian : require(name), mod, owner, DateClass);
 }
 
@@ -61,15 +61,11 @@ function harness(initial = null) {
   const plugin = new ActivityWatchPlugin(app);
   const events = [];
   const clients = [];
+  const startClient = plugin.startClient.bind(plugin);
   plugin.startClient = function () {
-    this.client?.close();
-    const client = { closed: false, async send(kind, event) { events.push({ kind, event }); }, close() { this.closed = true; } };
-    clients.push(client);
-    this.client = client;
-    this.retryAt = 0;
-    this.inFlight = false;
-    this.changeInFlight = false;
-    this.pendingChanges = [];
+    startClient();
+    this.client.send = async (kind, event) => { events.push({ kind, event }); };
+    clients.push(this.client);
   };
   plugin.onload();
   return { plugin, owner, clock, file, events, clients, workspaceEvents, get saved() { return saved; },
@@ -84,6 +80,7 @@ test('settings default to explicit opt-in and invalid input fails closed', () =>
   assert.equal(settings.idleSeconds, 120);
   assert.equal(settings.detail, 'none');
   assert.equal(settings.changes, false);
+  assert.equal(parseSettings({ enabled: true, exclusions: null }).enabled, false);
   assert.match(settings.instance, /^[a-f0-9-]{36}$/);
 });
 
@@ -189,6 +186,24 @@ test('note switch, mode switch and clock gap never merge distinct segments', asy
   h.plugin.onunload();
 });
 
+test('active leaf registers an already existing popout that initially had no Markdown view', async () => {
+  const h = harness({ enabled: true });
+  await nextTurn();
+  const popout = makeWindow();
+  h.owner.document.focused = false;
+  const view = { ...h.getView(), containerEl: { ownerDocument: popout.document } };
+  h.setView(view);
+  h.workspaceEvents.get('active-leaf-change')({ view });
+  await nextTurn();
+  assert.equal(h.plugin.windows.has(popout), true);
+  assert.equal(h.events.length, 2);
+  assert.notEqual(h.events[0].event.data.segment, h.events[1].event.data.segment);
+  h.clock.now += 5000;
+  await h.plugin.tick();
+  assert.equal(h.events.length, 3);
+  h.plugin.onunload();
+});
+
 test('file events require separate consent, are zero-duration, and bounded during bursts', async () => {
   const h = harness({ enabled: true });
   await nextTurn();
@@ -200,17 +215,160 @@ test('file events require separate consent, are zero-duration, and bounded durin
     h.events.push({ kind, event });
     if (h.events.length === 2) await new Promise(resolve => { release = resolve; });
   };
-  for (let i = 0; i < 80; i++) h.plugin.recordChange('rename', new TFile(`private-${i}.md`), 'old.md');
+  for (let i = 0; i < 90; i++) h.plugin.recordChange('rename', new TFile(`private-${i}.md`), 'old.md');
   assert.equal(h.plugin.pendingChanges.length, 64);
-  assert.equal(h.plugin.droppedChanges, 15);
+  assert.equal(h.plugin.inFlightChangeCount, 16);
+  assert.equal(h.plugin.droppedChanges, 10);
   release();
   await nextTurn();
-  assert.equal(h.events.length, 66);
-  for (const { kind, event } of h.events.slice(1)) {
+  for (let i = 0; i < 4; i++) await h.plugin.drainChanges();
+  assert.equal(h.events.length, 6);
+  assert.equal(h.plugin.sentChanges, 80);
+  assert.equal(h.plugin.pendingChanges.length, 0);
+  for (const { kind, event: batch } of h.events.slice(1)) {
     assert.equal(kind, 'changes');
-    assert.equal(event.duration, 0);
-    assert.doesNotMatch(JSON.stringify(event), /private|old\.md/);
+    assert.equal(batch.length, 16);
+    for (const event of batch) {
+      assert.equal(event.duration, 0);
+      assert.doesNotMatch(JSON.stringify(event), /private|old\.md/);
+    }
   }
+  h.plugin.onunload();
+});
+
+test('exclusions are local, match whole paths, and suppress both sides of rename', async () => {
+  const { parseExclusions, parseSettings } = load();
+  assert.deepEqual(parseExclusions(['private/', 'private', 'secret.md']), ['private', 'secret.md']);
+  for (const bad of [['../outside'], ['/absolute'], ['C:/secret'], ['bad\npath'], [null], Array(129).fill('folder')]) {
+    assert.equal(parseExclusions(bad), null);
+    assert.equal(parseSettings({ enabled: true, exclusions: bad }).enabled, false);
+  }
+  const h = harness({ enabled: true, changes: true, detail: 'path', exclusions: ['private'] });
+  await nextTurn();
+  assert.equal(h.events.length, 0);
+  h.plugin.recordChange('create', new TFile('private/secret.md'));
+  h.plugin.recordChange('rename', new TFile('public.md'), 'private/secret.md');
+  h.plugin.recordChange('rename', new TFile('private/new.md'), 'public.md');
+  h.plugin.recordChange('create', new TFile('private-notes/public.md'));
+  await h.plugin.drainChanges();
+  assert.equal(h.events.length, 1);
+  assert.equal(h.events[0].event.length, 1);
+  assert.equal(h.events[0].event[0].data.file, 'private-notes/public.md');
+  assert.equal(h.events[0].event[0].data.exclusions, undefined);
+  h.plugin.changeSettings({ exclusions: ['other'] });
+  h.plugin.interact();
+  await nextTurn();
+  assert.equal(h.events.at(-1).kind, 'editor');
+  assert.equal(h.events.at(-1).event.data.file, 'private/secret.md');
+  h.plugin.onunload();
+});
+
+test('registration failures retain unsent file batches while editor pulses remain independent', async () => {
+  const h = harness({ enabled: true, changes: true });
+  await nextTurn();
+  let attempts = 0;
+  h.plugin.client.send = async (kind, event) => {
+    if (kind === 'changes' && ++attempts === 1) {
+      throw Object.assign(new Error('HTTP 401'), { notSubmitted: true });
+    }
+    h.events.push({ kind, event });
+  };
+  h.plugin.recordChange('create', new TFile('first.md'));
+  await h.plugin.drainChanges();
+  assert.equal(h.plugin.pendingChanges.length, 1);
+  assert.equal(h.plugin.delivery.changes.retryAt, h.clock.now + 15000);
+  assert.equal(h.plugin.delivery.changes.status, 'authentication required');
+  assert.equal(h.plugin.uncertainChanges, 0);
+  h.clock.now += 5000;
+  await h.plugin.tick();
+  await h.plugin.drainChanges();
+  assert.equal(h.events.at(-1).kind, 'editor');
+  assert.equal(attempts, 1);
+  h.plugin.recordChange('delete', new TFile('second.md'));
+  h.clock.now += 10000;
+  await h.plugin.drainChanges();
+  assert.equal(h.events.at(-1).event.length, 2);
+  assert.equal(h.plugin.sentChanges, 2);
+  assert.equal(h.plugin.delivery.changes.failures, 0);
+  h.plugin.onunload();
+});
+
+test('ambiguous writes are not replayed; pending records survive and expire', async () => {
+  const h = harness({ enabled: true, changes: true });
+  await nextTurn();
+  let release;
+  h.plugin.client.send = async (kind, event) => {
+    h.events.push({ kind, event });
+    if (kind === 'changes') await new Promise((_resolve, reject) => { release = reject; });
+  };
+  for (let i = 0; i < 20; i++) h.plugin.recordChange('create', new TFile(`${i}.md`));
+  release(new Error('Response interrupted'));
+  await nextTurn();
+  assert.equal(h.plugin.uncertainChanges, 16);
+  assert.equal(h.plugin.pendingChanges.length, 4);
+  assert.equal(h.plugin.droppedChanges, 0);
+  h.clock.now += 300001;
+  await h.plugin.drainChanges();
+  assert.equal(h.plugin.pendingChanges.length, 0);
+  assert.equal(h.plugin.droppedChanges, 4);
+  assert.equal(h.events.filter(item => item.kind === 'changes').length, 1);
+  h.plugin.onunload();
+});
+
+test('exponential retry is bounded and changing consent cancels queued data', async () => {
+  const h = harness({ enabled: true, changes: true });
+  await nextTurn();
+  h.plugin.client.send = async () => { throw Object.assign(new Error('Timeout'), { notSubmitted: true }); };
+  h.plugin.recordChange('create', new TFile('note.md'));
+  for (const delay of [15000, 30000, 60000, 120000, 120000]) {
+    await h.plugin.drainChanges();
+    assert.equal(h.plugin.delivery.changes.retryAt, h.clock.now + delay);
+    assert.equal(h.plugin.pendingChanges.length, 1);
+    h.clock.now += delay;
+    // Keep the synthetic queued event fresh for this retry-boundary test.
+    h.plugin.pendingChanges[0].timestamp = new Date(h.clock.now).toISOString();
+  }
+  const oldClient = h.plugin.client;
+  h.plugin.changeSettings({ changes: true });
+  assert.equal(h.plugin.client, oldClient);
+  h.plugin.changeSettings({ changes: false });
+  assert.equal(oldClient.closed, true);
+  assert.equal(h.plugin.pendingChanges.length, 0);
+  assert.equal(h.plugin.droppedChanges, 1);
+  assert.equal(h.plugin.delivery.changes.retryAt, 0);
+  h.plugin.onunload();
+});
+
+test('cancelling an in-flight batch records uncertainty and ignores late completion', async () => {
+  const h = harness({ enabled: true, changes: true });
+  await nextTurn();
+  let complete;
+  h.plugin.client.send = async () => { await new Promise(resolve => { complete = resolve; }); };
+  h.plugin.recordChange('create', new TFile('note.md'));
+  const pending = h.plugin.drainChanges();
+  assert.equal(h.plugin.inFlightChangeCount, 1);
+  h.plugin.setEnabled(false);
+  assert.equal(h.plugin.uncertainChanges, 1);
+  assert.equal(h.plugin.inFlightChangeCount, 0);
+  complete();
+  await pending;
+  assert.equal(h.plugin.sentChanges, 0);
+  assert.equal(h.plugin.uncertainChanges, 1);
+  h.plugin.onunload();
+});
+
+test('wall clock rollback cannot turn a bounded retry delay into a long outage', async () => {
+  const h = harness({ enabled: true, changes: true });
+  await nextTurn();
+  h.plugin.client.send = async () => { throw Object.assign(new Error('Timeout'), { notSubmitted: true }); };
+  h.plugin.recordChange('create', new TFile('note.md'));
+  await h.plugin.drainChanges();
+  h.clock.now -= 3600000;
+  h.plugin.recordChange('create', new TFile('new.md'));
+  await h.plugin.drainChanges();
+  assert.equal(h.plugin.droppedChanges, 1);
+  assert.equal(h.plugin.pendingChanges.length, 1);
+  assert.equal(h.plugin.delivery.changes.retryAt, h.clock.now + 15000);
   h.plugin.onunload();
 });
 
@@ -220,7 +378,9 @@ test('HTTP wire uses local bucket create, accepts 304, posts heartbeat and lifec
   let redirect = false;
   let conflict = false;
   const metadata = new Map();
+  const sockets = new Set();
   const server = http.createServer((req, res) => {
+    sockets.add(req.socket);
     let data = '';
     req.on('data', chunk => { data += chunk; });
     req.on('end', () => {
@@ -250,6 +410,7 @@ test('HTTP wire uses local bucket create, accepts 304, posts heartbeat and lifec
   await client.send('editor', event);
   await client.send('editor', event);
   await client.send('changes', event);
+  assert.equal(sockets.size, 1);
   assert.equal(seen.length, 7);
   assert.equal(seen[0].path, `/api/0/buckets/${ids.editor}`);
   assert.equal(seen[0].body.type, 'app.editor.activity');
@@ -265,13 +426,63 @@ test('HTTP wire uses local bucket create, accepts 304, posts heartbeat and lifec
   assert.equal(seen.length, 8);
   redirect = false;
   conflict = true;
-  await assert.rejects(client.send('editor', event), /Bucket metadata conflict/);
+  await assert.rejects(client.send('editor', event), error => error.message === 'Bucket metadata conflict' && error.notSubmitted === true);
   assert.equal(seen.length, 10);
   conflict = false;
   await client.send('editor', event);
   assert.equal(seen.length, 13);
   client.close();
   await assert.rejects(client.send('editor', event), /Stopped/);
+});
+
+test('read-only connection probe identifies legacy and native Axum without emitting events', async t => {
+  const { LocalClient, bucketIds, parseSettings } = load();
+  const seen = [];
+  let native = false;
+  const server = http.createServer((req, res) => {
+    seen.push([req.method, req.url]);
+    if (!native && req.url === '/api/0/info') return res.end(JSON.stringify({ version: 'test', hostname: 'synthetic' }));
+    if (native && req.url === '/api/v1/info') return res.end(JSON.stringify({ api_version: 'v1', mode: 'read_only' }));
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const client = new LocalClient(server.address().port, bucketIds('host', parseSettings(null).instance));
+  t.after(() => { client.close(); server.close(); });
+  assert.equal(await client.probe(), 'legacy API reachable');
+  native = true;
+  assert.equal(await client.probe(), 'Axum v1: writing unsupported');
+  assert.ok(seen.every(([method]) => method === 'GET'));
+  await assert.rejects(client.send('editor', {}), error => error.message === 'Axum v1: writing unsupported' && error.notSubmitted === true);
+  assert.equal(seen.filter(([method]) => method === 'POST').length, 1);
+  assert.ok(seen.every(([, url]) => !url.includes('heartbeat')));
+});
+
+test('recorded count validates bucket ownership and reads only count metadata', async t => {
+  const { LocalClient, bucketIds, parseSettings } = load();
+  const ids = bucketIds('host', parseSettings(null).instance);
+  const seen = [];
+  let conflict = false;
+  let count = 3;
+  const server = http.createServer((req, res) => {
+    seen.push([req.method, req.url]);
+    const bucket = `/api/0/buckets/${ids.editor}`;
+    if (req.url === bucket) return res.end(JSON.stringify({ id: ids.editor,
+      client: conflict ? 'unrelated' : 'aw-watcher-obsidian', type: 'app.editor.activity' }));
+    if (req.url === `${bucket}/events/count`) return res.end(JSON.stringify(count));
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const client = new LocalClient(server.address().port, ids);
+  t.after(() => { client.close(); server.close(); });
+  assert.equal(await client.recordedCount('editor'), '3 stored events');
+  assert.equal(await client.recordedCount('changes'), 'bucket not found');
+  count = -1;
+  assert.equal(await client.recordedCount('editor'), 'unexpected count response');
+  conflict = true;
+  const before = seen.length;
+  assert.equal(await client.recordedCount('editor'), 'bucket conflict');
+  assert.equal(seen.length, before + 1);
+  assert.ok(seen.every(([method, url]) => method === 'GET' && !url.endsWith('/events')));
 });
 
 test('session-only API key is never persisted and is cleared on endpoint change', () => {

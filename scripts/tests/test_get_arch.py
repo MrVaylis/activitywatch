@@ -20,11 +20,20 @@ import pytest
 GET_ARCH = Path(__file__).parents[1] / "package" / "get-arch.sh"
 
 
+def _test_env() -> dict[str, str]:
+    # Эти изолированные заглушки не нуждаются в токенах и настройках сервисов.
+    allowed = {
+        "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+        "HOME", "USERPROFILE", "LANG", "LC_ALL", "LC_CTYPE", "SYSTEMDRIVE",
+    }
+    return {key: value for key, value in os.environ.items() if key.upper() in allowed}
+
+
 def _fake_uname(tmp_path: Path, kernel: str, machine: str) -> Path:
     """Install a uname stub that reports a Windows/Linux kernel + machine."""
     stub = tmp_path / "uname"
     stub.write_text(
-        "#!/bin/bash\n"
+        "#!/usr/bin/env bash\n"
         'if [[ "${1:-}" == "-m" ]]; then echo "' + machine + '"; exit 0; fi\n'
         'echo "' + kernel + '"\n'
     )
@@ -42,16 +51,7 @@ def run_get_arch(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     _fake_uname(bin_dir, kernel, machine)
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in {
-            "RUNNER_ARCH",
-            "PROCESSOR_ARCHITECTURE",
-            "PROCESSOR_ARCHITEW6432",
-        }
-    }
+    env = _test_env()
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
     if extra_env:
         env.update(extra_env)
@@ -156,7 +156,7 @@ def test_package_all_arch_and_pe_check(
         shutil.copy2(GET_ARCH.parent / name, package_dir / name)
     version = package_dir / "getversion.sh"
     version.write_text(
-        '#!/bin/bash\nif [[ "$1" == "--strip-v" ]]; then echo 1.2.3; else echo v1.2.3; fi\n'
+        '#!/usr/bin/env bash\nif [[ "$1" == "--strip-v" ]]; then echo 1.2.3; else echo v1.2.3; fi\n'
     )
     version.chmod(0o755)
     # Record metadata stamping before archiving; its real Windows resource API
@@ -182,7 +182,7 @@ def test_package_all_arch_and_pe_check(
     for name in ("python", "python3"):
         interpreter = bin_dir / name
         interpreter.write_text(
-            "#!/bin/bash\n"
+            "#!/usr/bin/env bash\n"
             + (
                 'echo "python3 is unavailable" >&2; exit 127\n'
                 if name == "python3"
@@ -194,13 +194,19 @@ def test_package_all_arch_and_pe_check(
     for name in ("7z", "zip"):
         stub = bin_dir / name
         stub.write_text(
-            "#!/bin/bash\n"
+            "#!/usr/bin/env bash\n"
             'if [[ "$1" == "a" || "$1" == "-r" ]]; then shift; fi\n'
             'touch "$1"\n'
         )
         stub.chmod(0o755)
     (tmp_path / "dist" / "activitywatch").mkdir(parents=True)
-    env = dict(os.environ)
+    plugin_source = tmp_path / "aw-watcher-obsidian"
+    plugin_source.mkdir()
+    plugin_files = {"main.js": "module.exports = {};", "manifest.json": "{}", "README.md": "plugin"}
+    for name, content in plugin_files.items():
+        (plugin_source / name).write_text(content)
+    (plugin_source / "data.json").write_text('{"synthetic-private": true}')
+    env = _test_env()
     env.update(
         PATH=str(bin_dir) + os.pathsep + env.get("PATH", ""),
         RUNNER_ARCH="ARM64",
@@ -219,6 +225,8 @@ def test_package_all_arch_and_pe_check(
     platform = "windows" if kernel.startswith("MINGW") else "linux"
     archive = f"activitywatch-v1.2.3-{platform}-{expected_arch}.zip"
     assert sorted(p.name for p in (tmp_path / "dist").glob("*.zip")) == [archive]
+    bundle = tmp_path / "dist" / "activitywatch" / "extras" / "obsidian" / "aw-watcher-obsidian"
+    assert {p.name: p.read_text() for p in bundle.iterdir()} == plugin_files
     args_file = tmp_path / "pe-args.json"
     if platform == "windows":
         assert json.loads((tmp_path / "version-args.json").read_text()) == [
@@ -233,3 +241,18 @@ def test_package_all_arch_and_pe_check(
         assert not (tmp_path / "version-args.json").exists()
         assert not args_file.exists()
         assert "Contents of ./dist" in result.stdout
+
+    # A reused staging directory must not package runtime or user data.
+    private = bundle / "data.json"
+    private.write_text('{"synthetic-private": true}')
+    result = subprocess.run(
+        ["bash", str(package_dir / "package-all.sh")],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "unexpected files in Obsidian plugin staging directory" in result.stderr
+    assert private.read_text() == '{"synthetic-private": true}'

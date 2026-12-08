@@ -32,17 +32,17 @@ function get_platform() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 function get_version() {
-    "$SCRIPT_DIR/getversion.sh";
+    bash "$SCRIPT_DIR/getversion.sh";
 }
 
 function get_version_no_prefix() {
-    "$SCRIPT_DIR/getversion.sh" --strip-v;
+    bash "$SCRIPT_DIR/getversion.sh" --strip-v;
 }
 
 function get_arch() {
     # Do not use `uname -m` on Windows: Git Bash on windows-11-arm reports
     # x86_64 under x64 emulation (ActivityWatch/activitywatch#1519).
-    "$SCRIPT_DIR/get-arch.sh"
+    bash "$SCRIPT_DIR/get-arch.sh"
 }
 
 platform=$(get_platform)
@@ -114,6 +114,18 @@ function build_setup() {
     "$SCRIPT_DIR/collect-setup.sh" "$filename"
     echo "Setup built!"
 }
+
+# Include only the standalone Obsidian plugin installation files. The vault,
+# local consent, credentials and plugin runtime data remain outside packaging.
+obsidian_bundle="dist/activitywatch/extras/obsidian/aw-watcher-obsidian"
+mkdir -p "$obsidian_bundle"
+unexpected=$(find "$obsidian_bundle" -mindepth 1 -maxdepth 1 \
+    \( ! -type f -o \( ! -name main.js -a ! -name manifest.json -a ! -name README.md \) \) -print -quit)
+if [[ -L "$obsidian_bundle" ]] || [[ -n "$unexpected" ]]; then
+    echoerr "ERROR: unexpected files in Obsidian plugin staging directory"
+    exit 1
+fi
+cp aw-watcher-obsidian/main.js aw-watcher-obsidian/manifest.json aw-watcher-obsidian/README.md "$obsidian_bundle/"
 
 # make package uses subproject specs, not the root macOS aw.spec. Apply the
 # product version to their assembled executables before either archive is made.
