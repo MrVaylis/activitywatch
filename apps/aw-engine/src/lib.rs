@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aw_datastore::{Datastore, DatastoreError};
+use aw_datastore::{Datastore, DatastoreError, DurableMutation, DurableReceipt};
 use aw_models::{Bucket, BucketMetadata, Event, Info, Query};
 use aw_query::datatype::DataType;
 use aw_query::QueryError;
@@ -20,7 +22,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
@@ -30,6 +33,7 @@ mod webui;
 const API_VERSION: &str = "v1";
 const DATA_MODE: &str = "synthetic";
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
+const MAX_WRITE_BODY_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_EVENTS_PER_RESPONSE: u64 = 100;
 const MAX_QUERY_PERIODS: usize = 8;
@@ -43,6 +47,7 @@ const MAX_DATASTORE_TASKS: usize = 4;
 pub enum DataMode {
     Synthetic,
     ReadOnly,
+    Durable,
 }
 
 impl DataMode {
@@ -50,6 +55,7 @@ impl DataMode {
         match self {
             Self::Synthetic => DATA_MODE,
             Self::ReadOnly => "read_only",
+            Self::Durable => "durable",
         }
     }
 }
@@ -60,6 +66,7 @@ pub struct AppState {
     mode: DataMode,
     request_slots: Arc<Semaphore>,
     datastore_slots: Arc<Semaphore>,
+    _profile_lock: Option<Arc<File>>,
 }
 
 impl AppState {
@@ -77,6 +84,7 @@ impl AppState {
             mode,
             request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
             datastore_slots: Arc::new(Semaphore::new(MAX_DATASTORE_TASKS)),
+            _profile_lock: None,
         }
     }
 
@@ -84,6 +92,115 @@ impl AppState {
         let datastore = Arc::clone(&self.datastore);
         tokio::task::spawn_blocking(move || datastore.close()).await
     }
+}
+
+/// Открывает только отдельный управляемый каталог native v1. Путь к legacy
+/// SQLite и произвольная существующая БД никогда не выбираются автоматически.
+pub fn open_durable_profile(path: PathBuf) -> io::Result<AppState> {
+    const MARKER: &str = "aw-engine-v1.profile";
+    const CONTENT: &[u8] = b"aw-engine durable profile v1\n";
+    const DB: &str = "engine.sqlite3";
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "AW_ENGINE_WRITE_DIR must be absolute",
+        ));
+    }
+    std::fs::create_dir_all(&path)?;
+    if !std::fs::symlink_metadata(&path)?.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Native profile must be a real directory",
+        ));
+    }
+    let path = path.canonicalize()?;
+    let marker_path = path.join(MARKER);
+    let new_profile = !marker_path.exists();
+    for entry in std::fs::read_dir(&path)? {
+        let entry = entry?;
+        let allowed = !new_profile
+            && matches!(
+                entry.file_name().to_str(),
+                Some(
+                    MARKER
+                        | DB
+                        | "engine.sqlite3-wal"
+                        | "engine.sqlite3-shm"
+                        | "engine.sqlite3-journal"
+                )
+            );
+        if !allowed || !entry.file_type()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native profile contains unexpected files",
+            ));
+        }
+    }
+    let mut marker = if new_profile {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&marker_path)?
+    } else {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&marker_path)?
+    };
+    marker.try_lock().map_err(io::Error::other)?;
+    if new_profile {
+        marker.write_all(CONTENT)?;
+        marker.sync_all()?;
+    } else {
+        let mut content = Vec::new();
+        (&mut marker).take(128).read_to_end(&mut content)?;
+        if content != CONTENT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native profile marker is invalid",
+            ));
+        }
+        // Never silently recreate a missing profile or adopt a legacy DB.
+        if !path.join(DB).is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native profile database is missing",
+            ));
+        }
+        let connection = rusqlite::Connection::open_with_flags(
+            path.join(DB),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(io::Error::other)?;
+        let native: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='aw_v1_receipts')", [], |row| row.get(0)).map_err(io::Error::other)?;
+        if !native {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Native profile database has no receipt ledger",
+            ));
+        }
+    }
+    let db = path
+        .join(DB)
+        .to_str()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Native profile must use a Unicode path",
+            )
+        })?
+        .to_owned();
+    let datastore = Datastore::new(db, false);
+    if datastore.initialize_durable().is_err() {
+        datastore.close();
+        return Err(io::Error::other(
+            "Native durable datastore initialization failed",
+        ));
+    }
+    let mut state = AppState::with_mode(datastore, DataMode::Durable);
+    state._profile_lock = Some(Arc::new(marker));
+    Ok(state)
 }
 
 /// Создаёт изолированное хранилище только с фиксированными синтетическими данными.
@@ -163,8 +280,12 @@ pub fn open_read_only_datastore(path: String) -> io::Result<Datastore> {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
         match std::fs::symlink_metadata(PathBuf::from(sidecar)) {
-            Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData,
-                "read-only datastore requires a quiescent checkpointed snapshot without SQLite sidecars")),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "read-only datastore requires a quiescent checkpointed snapshot without SQLite sidecars",
+                ));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
@@ -189,8 +310,24 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/v1/health", get(health))
         .route("/api/v1/info", get(info))
         .route("/api/v1/buckets", get(list_buckets))
-        .route("/api/v1/buckets/{bucket_id}", get(get_bucket))
-        .route("/api/v1/buckets/{bucket_id}/events", get(get_events))
+        .route(
+            "/api/v1/buckets/{bucket_id}",
+            get(get_bucket).post(create_bucket),
+        )
+        .route(
+            "/api/v1/buckets/{bucket_id}/events",
+            get(get_events)
+                .post(insert_events)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/buckets/{bucket_id}/heartbeat",
+            post(heartbeat).layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/buckets/{bucket_id}/receipts/{request_id}",
+            get(get_receipt),
+        )
         .route(
             "/api/v1/buckets/{bucket_id}/events/count",
             get(get_event_count),
@@ -228,6 +365,7 @@ struct InfoResponse {
     api_version: &'static str,
     mode: &'static str,
     server: Info,
+    durable_writes: bool,
 }
 
 #[derive(Serialize)]
@@ -376,7 +514,7 @@ impl ApiError {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "datastore_unavailable",
-            "The synthetic datastore is temporarily unavailable",
+            "The datastore is temporarily unavailable",
         )
     }
 
@@ -431,6 +569,10 @@ fn map_datastore_error(error: DatastoreError) -> ApiError {
         DatastoreError::NoSuchBucket(_) | DatastoreError::NoSuchEvent(_, _) => {
             ApiError::not_found()
         }
+        DatastoreError::NoSuchKey(_) => ApiError::not_found(),
+        DatastoreError::BucketAlreadyExists(_) => conflict(),
+        DatastoreError::InvalidEvent(message) if message == "idempotency conflict" => conflict(),
+        DatastoreError::InvalidEvent(_) => ApiError::bad_request(),
         _ => ApiError::datastore_unavailable(),
     }
 }
@@ -484,9 +626,12 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
     Json(InfoResponse {
         api_version: API_VERSION,
         mode: state.mode.as_str(),
+        durable_writes: state.mode == DataMode::Durable,
         server: Info {
             hostname: if synthetic {
                 "aw-engine-synthetic".to_owned()
+            } else if state.mode == DataMode::Durable {
+                "aw-engine-native".to_owned()
             } else {
                 "aw-engine-read-only".to_owned()
             },
@@ -496,6 +641,229 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
             device_id: if synthetic { DATA_MODE } else { "unavailable" }.to_owned(),
         },
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBucketRequest {
+    client: String,
+    #[serde(rename = "type")]
+    bucket_type: String,
+    hostname: String,
+    #[serde(default)]
+    data: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct InsertRequest {
+    request_id: String,
+    events: Vec<Event>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HeartbeatRequest {
+    request_id: String,
+    event: Event,
+    pulsetime: f64,
+}
+
+#[derive(Serialize)]
+struct ReceiptResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    durable: bool,
+    bucket_id: String,
+    receipt: DurableReceipt,
+}
+
+fn require_durable(state: &AppState) -> Result<(), ApiError> {
+    if state.mode == DataMode::Durable {
+        Ok(())
+    } else {
+        Err(ApiError::method_not_allowed())
+    }
+}
+
+fn conflict() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "conflict",
+        "Bucket metadata or idempotency key conflicts",
+    )
+}
+
+fn valid_key(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn valid_event(event: &Event) -> bool {
+    event.id.is_none()
+        && event.duration >= ChronoDuration::zero()
+        && event.timestamp.timestamp_nanos_opt().is_some()
+        && event
+            .timestamp
+            .checked_add_signed(event.duration)
+            .and_then(|end| end.timestamp_nanos_opt())
+            .is_some()
+}
+
+fn fingerprint<T: Serialize>(kind: &str, request: &T) -> Result<String, ApiError> {
+    let bytes = serde_json::to_vec(&(kind, request)).map_err(|_| ApiError::bad_request())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+async fn create_bucket(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<CreateBucketRequest>, JsonRejection>,
+) -> Result<Json<BucketResponse>, ApiError> {
+    require_durable(&state)?;
+    let Path(id) = path.map_err(|_| ApiError::bad_request())?;
+    let request = payload.map_err(map_json_rejection)?.0;
+    if !valid_key(&id, 512)
+        || !valid_key(&request.client, 128)
+        || !valid_key(&request.bucket_type, 128)
+        || request.hostname != "!local"
+    {
+        return Err(ApiError::bad_request());
+    }
+    let bucket = Bucket {
+        bid: None,
+        id,
+        _type: request.bucket_type,
+        client: request.client,
+        hostname: "!local".into(),
+        created: None,
+        data: request.data,
+        metadata: BucketMetadata::default(),
+        events: None,
+        last_updated: None,
+    };
+    let bucket = datastore_call(&state, move |datastore| {
+        match datastore.create_bucket(&bucket) {
+            Ok(()) | Err(DatastoreError::BucketAlreadyExists(_)) => (),
+            Err(error) => return Err(error),
+        }
+        let existing = datastore.get_bucket(&bucket.id)?;
+        if existing.client != bucket.client
+            || existing._type != bucket._type
+            || existing.hostname != bucket.hostname
+            || existing.data != bucket.data
+        {
+            return Err(DatastoreError::BucketAlreadyExists(bucket.id));
+        }
+        Ok(existing)
+    })
+    .await?;
+    Ok(Json(BucketResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        bucket,
+    }))
+}
+
+async fn insert_events(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<InsertRequest>, JsonRejection>,
+) -> Result<Json<ReceiptResponse>, ApiError> {
+    require_durable(&state)?;
+    let Path(bucket) = path.map_err(|_| ApiError::bad_request())?;
+    let request = payload.map_err(map_json_rejection)?.0;
+    if !valid_key(&bucket, 512)
+        || !valid_key(&request.request_id, 64)
+        || request.events.is_empty()
+        || request.events.len() > 16
+        || !request.events.iter().all(valid_event)
+    {
+        return Err(ApiError::bad_request());
+    }
+    let hash = fingerprint("events", &request)?;
+    write_receipt(
+        state,
+        bucket,
+        request.request_id,
+        hash,
+        DurableMutation::Events(request.events),
+    )
+    .await
+}
+
+async fn heartbeat(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<HeartbeatRequest>, JsonRejection>,
+) -> Result<Json<ReceiptResponse>, ApiError> {
+    require_durable(&state)?;
+    let Path(bucket) = path.map_err(|_| ApiError::bad_request())?;
+    let request = payload.map_err(map_json_rejection)?.0;
+    if !valid_key(&bucket, 512)
+        || !valid_key(&request.request_id, 64)
+        || !valid_event(&request.event)
+        || !request.pulsetime.is_finite()
+        || !(0.0..=60.0).contains(&request.pulsetime)
+    {
+        return Err(ApiError::bad_request());
+    }
+    let hash = fingerprint("heartbeat", &request)?;
+    write_receipt(
+        state,
+        bucket,
+        request.request_id,
+        hash,
+        DurableMutation::Heartbeat(request.event, request.pulsetime),
+    )
+    .await
+}
+
+async fn write_receipt(
+    state: AppState,
+    bucket: String,
+    request_id: String,
+    hash: String,
+    mutation: DurableMutation,
+) -> Result<Json<ReceiptResponse>, ApiError> {
+    let bucket_id = bucket.clone();
+    let receipt = datastore_call(&state, move |datastore| {
+        datastore.durable_write(&bucket, &request_id, &hash, mutation)
+    })
+    .await?;
+    Ok(Json(ReceiptResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        durable: true,
+        bucket_id,
+        receipt,
+    }))
+}
+
+async fn get_receipt(
+    State(state): State<AppState>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Result<Json<ReceiptResponse>, ApiError> {
+    require_durable(&state)?;
+    let Path((bucket, request_id)) = path.map_err(|_| ApiError::bad_request())?;
+    if !valid_key(&bucket, 512) || !valid_key(&request_id, 64) {
+        return Err(ApiError::bad_request());
+    }
+    let bucket_id = bucket.clone();
+    let receipt = datastore_call(&state, move |datastore| {
+        datastore.get_durable_receipt(&bucket, &request_id)
+    })
+    .await?;
+    Ok(Json(ReceiptResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        durable: true,
+        bucket_id,
+        receipt,
+    }))
 }
 
 async fn list_buckets(State(state): State<AppState>) -> Result<Json<BucketsResponse>, ApiError> {
@@ -787,6 +1155,80 @@ mod tests {
             .await
             .expect("bounded response body");
         serde_json::from_slice(&bytes).expect("JSON response")
+    }
+
+    #[tokio::test]
+    async fn durable_batch_rolls_back_if_receipt_insert_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("native");
+        let state = open_durable_profile(path.clone()).unwrap();
+        assert!(open_durable_profile(path.clone()).is_err());
+        let app = router(state.clone(), TEST_PORT);
+        let bucket_path = "/api/v1/buckets/test-native";
+        let body = r#"{"client":"test","type":"test","hostname":"!local"}"#;
+        assert_eq!(
+            send(&app, Method::POST, bucket_path, body, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+        let conn = rusqlite::Connection::open(path.join("engine.sqlite3")).unwrap();
+        conn.execute_batch("CREATE TRIGGER test_fail_receipt BEFORE INSERT ON aw_v1_receipts BEGIN SELECT RAISE(ABORT, 'test receipt failure'); END;").unwrap();
+        drop(conn);
+
+        let state = open_durable_profile(path.clone()).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        let events_path = format!("{bucket_path}/events");
+        let count_path = format!("{events_path}/count");
+        let receipt_path = format!("{bucket_path}/receipts/test-id");
+        let payload = json!({"request_id":"test-id","events":[{"timestamp":"2025-01-01T00:00:00Z","duration":0,"data":{"value":1}},{"timestamp":"2025-01-01T00:00:01Z","duration":0,"data":{"value":2}}]}).to_string();
+        assert_eq!(
+            send(&app, Method::POST, &events_path, &payload, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            response_json(send(&app, Method::GET, &count_path, "", TEST_HOST, None).await).await
+                ["count"],
+            0
+        );
+        assert_eq!(
+            send(&app, Method::GET, &receipt_path, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+        let conn = rusqlite::Connection::open(path.join("engine.sqlite3")).unwrap();
+        conn.execute_batch("DROP TRIGGER test_fail_receipt;")
+            .unwrap();
+        drop(conn);
+
+        let state = open_durable_profile(path).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        let response = send(&app, Method::POST, &events_path, &payload, TEST_HOST, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let receipt = response_json(response).await;
+        assert_eq!(receipt["durable"], true);
+        assert_eq!(receipt["receipt"]["event_ids"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            response_json(send(&app, Method::POST, &events_path, &payload, TEST_HOST, None).await)
+                .await,
+            receipt
+        );
+        assert_eq!(
+            response_json(send(&app, Method::GET, &count_path, "", TEST_HOST, None).await).await
+                ["count"],
+            2
+        );
+        drop(app);
+        state.close().await.unwrap();
     }
 
     fn temporary_database_path(label: &str) -> PathBuf {

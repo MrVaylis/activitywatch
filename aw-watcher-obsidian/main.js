@@ -8,6 +8,7 @@ const CLIENT = 'aw-watcher-obsidian';
 const EDITOR_TYPE = 'app.editor.activity';
 const CHANGE_TYPE = 'obsidian.file.lifecycle';
 const API_PREFIX = '/api/0';
+const NATIVE_PREFIX = '/api/v1';
 const STORAGE_KEY = `${CLIENT}:settings`;
 const CHECK_MS = 1000;
 const PULSE_MS = 5000;
@@ -19,6 +20,7 @@ const MAX_PENDING_CHANGES = 64;
 const CHANGE_BATCH_SIZE = 16;
 const MAX_CHANGE_AGE_MS = 300000;
 const MAX_EXCLUSIONS = 128;
+const MAX_NATIVE_BODY = 256 * 1024;
 
 function parseExclusions(value) {
   if (!Array.isArray(value) || value.length > MAX_EXCLUSIONS) return null;
@@ -66,6 +68,9 @@ function failureStatus(error) {
   if (error.message === 'HTTP 401' || error.message === 'HTTP 403') return 'authentication required';
   if (error.message === 'Bucket metadata conflict') return 'bucket conflict';
   if (error.message === 'Axum v1: writing unsupported') return error.message;
+  if (error.message === 'HTTP 409') return 'idempotency or bucket conflict';
+  if (error.message === 'HTTP 413') return 'event payload too large';
+  if (error.message === 'Invalid durable receipt') return 'invalid durable ACK';
   return 'server unavailable';
 }
 
@@ -101,6 +106,8 @@ class LocalClient {
     this.ready = new Set();
     this.agent = new http.Agent({ keepAlive: true, maxSockets: 3, maxFreeSockets: 1 });
     this.closed = false;
+    this.protocol = null;
+    this.negotiation = null;
   }
 
   request(method, path, value, { allowExisting = false, readJson = false, prefix = API_PREFIX } = {}) {
@@ -147,52 +154,124 @@ class LocalClient {
     });
   }
 
-  async send(kind, event) {
+  async detectProtocol() {
+    try {
+      const info = await this.request('GET', 'info', undefined, { prefix: NATIVE_PREFIX, readJson: true });
+      if (info?.api_version === 'v1' && info.mode === 'durable' && info.durable_writes === true) return 'native';
+      if (info?.api_version === 'v1') return 'read-only';
+      throw new Error('Unsupported API');
+    } catch (error) {
+      if (!['HTTP 404', 'HTTP 405'].includes(error.message)) throw error;
+    }
+    const info = await this.request('GET', 'info', undefined, { readJson: true });
+    if (typeof info?.version === 'string' && typeof info.hostname === 'string') return 'legacy';
+    throw new Error('Unsupported API');
+  }
+
+  async selectProtocol() {
+    if (this.closed) throw new Error('Stopped');
+    if (this.protocol) return this.protocol;
+    if (!this.negotiation) {
+      this.negotiation = this.detectProtocol().then(protocol => {
+        // Read-only engines can later be restarted in native write mode.
+        if (protocol !== 'read-only') this.protocol = protocol;
+        return protocol;
+      }).finally(() => { this.negotiation = null; });
+    }
+    return this.negotiation;
+  }
+
+  nativeOptions() { return { prefix: NATIVE_PREFIX, readJson: true }; }
+
+  validateBucket(kind, existing) {
+    const type = kind === 'editor' ? EDITOR_TYPE : CHANGE_TYPE;
+    if (!existing || existing.id !== this.ids[kind] || existing.type !== type || existing.client !== CLIENT) {
+      throw new Error('Bucket metadata conflict');
+    }
+  }
+
+  validateReceipt(response, id, requestId, count) {
+    const receipt = response?.receipt;
+    if (response?.api_version !== 'v1' || response.mode !== 'durable' || response.durable !== true ||
+        response.bucket_id !== id || receipt?.request_id !== requestId || receipt.accepted !== count ||
+        !Array.isArray(receipt.event_ids) || receipt.event_ids.length > count ||
+        !receipt.event_ids.every(value => typeof value === 'string' && /^[1-9][0-9]*$/u.test(value))) {
+      throw new Error('Invalid durable receipt');
+    }
+    return { durable: true, stored: receipt.event_ids.length, requestId };
+  }
+
+  async send(kind, event, requestId = randomUUID()) {
     const id = this.ids[kind];
     const path = `buckets/${encodeURIComponent(id)}`;
     const type = kind === 'editor' ? EDITOR_TYPE : CHANGE_TYPE;
+    let protocol;
     try {
+      protocol = await this.selectProtocol();
+      if (protocol === 'read-only') throw new Error('Axum v1: writing unsupported');
       if (!this.ready.has(kind)) {
-        const status = await this.request('POST', path, { client: CLIENT, type, hostname: '!local', data: {} },
-          { allowExisting: true });
-        if (status === 304) await this.verifyBucket(kind);
+        const body = { client: CLIENT, type, hostname: '!local', data: {} };
+        if (protocol === 'native') {
+          const response = await this.request('POST', path, body, this.nativeOptions());
+          if (response?.api_version !== 'v1' || response.mode !== 'durable') throw new Error('Invalid bucket response');
+          this.validateBucket(kind, response.bucket);
+        } else {
+          const status = await this.request('POST', path, body, { allowExisting: true });
+          if (status === 304) await this.verifyBucket(kind, protocol);
+        }
         this.ready.add(kind);
       }
     } catch (error) {
-      if ((error.message === 'HTTP 404' || error.message === 'HTTP 405') &&
-          await this.probe() === 'Axum v1: writing unsupported') {
-        error = new Error('Axum v1: writing unsupported');
-      }
       // Регистрация бакета завершилась до отправки событий: их можно сохранить в очереди.
       error.notSubmitted = true;
       throw error;
     }
     try {
+      if (protocol === 'native') {
+        const events = Array.isArray(event) ? event : [event];
+        const body = kind === 'editor' ? { request_id: requestId, event, pulsetime: PULSE_SECONDS } :
+          { request_id: requestId, events };
+        if (Buffer.byteLength(JSON.stringify(body)) > MAX_NATIVE_BODY) throw new Error('HTTP 413');
+        const response = await this.request('POST', `${path}/${kind === 'editor' ? 'heartbeat' : 'events'}`, body, this.nativeOptions());
+        return this.validateReceipt(response, id, requestId, events.length);
+      }
       if (kind === 'editor') await this.request('POST', `${path}/heartbeat?pulsetime=${PULSE_SECONDS}`, event);
       else await this.request('POST', `${path}/events`, Array.isArray(event) ? event : [event]);
+      return { durable: false };
     } catch (error) {
       // После удаления бакета или перезапуска сервера повторно регистрируем его.
       // Не переигрываем запрос с неизвестным результатом записи.
       this.ready.delete(kind);
+      // V1 повторяет строго тот же request_id и payload, включая потерю ACK.
+      // Legacy сохраняет прежнюю семантику без повтора неоднозначной записи.
+      if (protocol === 'native') {
+        const status = /^HTTP (\d{3})$/u.exec(error.message);
+        const code = status ? Number(status[1]) : 0;
+        error.retryable = !code || code >= 500 || code === 404 || code === 408 || code === 429;
+        error.rejected = !error.retryable;
+      }
       throw error;
     }
   }
 
-  async verifyBucket(kind) {
+  async verifyBucket(kind, protocol) {
     const id = this.ids[kind];
     const path = `buckets/${encodeURIComponent(id)}`;
-    const type = kind === 'editor' ? EDITOR_TYPE : CHANGE_TYPE;
-    const existing = await this.request('GET', path, undefined, { readJson: true });
-    if (!existing || existing.id !== id || existing.type !== type || existing.client !== CLIENT) {
-      throw new Error('Bucket metadata conflict');
-    }
+    const native = protocol === 'native';
+    const response = await this.request('GET', path, undefined, native ? this.nativeOptions() : { readJson: true });
+    if (native && (response?.api_version !== 'v1' || response.mode !== 'durable')) throw new Error('Invalid bucket response');
+    this.validateBucket(kind, native ? response.bucket : response);
     return path;
   }
 
   async recordedCount(kind) {
     try {
-      const path = await this.verifyBucket(kind);
-      const count = await this.request('GET', `${path}/events/count`, undefined, { readJson: true });
+      const protocol = await this.selectProtocol();
+      if (protocol === 'read-only') return 'Axum v1: writing unsupported';
+      const path = await this.verifyBucket(kind, protocol);
+      const native = protocol === 'native';
+      const response = await this.request('GET', `${path}/events/count`, undefined, native ? this.nativeOptions() : { readJson: true });
+      const count = native && response?.api_version === 'v1' && response.mode === 'durable' ? response.count : response;
       return Number.isSafeInteger(count) && count >= 0 ? `${count} stored events` : 'unexpected count response';
     } catch (error) {
       return error.message === 'HTTP 404' ? 'bucket not found' : failureStatus(error);
@@ -201,19 +280,10 @@ class LocalClient {
 
   async probe() {
     try {
-      const info = await this.request('GET', 'info', undefined, { readJson: true });
-      if (typeof info?.version === 'string' && typeof info.hostname === 'string') return 'legacy API reachable';
-      return 'unexpected API response';
-    } catch (error) {
-      if (error.message !== 'HTTP 404' && error.message !== 'HTTP 405') return failureStatus(error);
-      try {
-        const info = await this.request('GET', 'info', undefined, { prefix: '/api/v1', readJson: true });
-        if (info?.api_version === 'v1' && ['synthetic', 'read_only'].includes(info.mode)) {
-          return 'Axum v1: writing unsupported';
-        }
-      } catch (error) { return failureStatus(error); }
-      return 'unsupported API';
-    }
+      const protocol = await this.detectProtocol();
+      return protocol === 'native' ? 'Axum v1: durable writes reachable' : protocol === 'legacy' ?
+        'legacy API reachable' : 'Axum v1: writing unsupported';
+    } catch (error) { return failureStatus(error); }
   }
 
   close() {
@@ -247,6 +317,12 @@ class ActivityWatchPlugin extends Plugin {
     this.inFlightChangeCount = 0;
     this.sentChanges = 0;
     this.sentPulses = 0;
+    this.durablePulses = 0;
+    this.durableChanges = 0;
+    this.filteredEvents = 0;
+    this.uncertainPulses = 0;
+    this.retryPulse = null;
+    this.retryBatch = null;
     this.probeClient = null;
     this.windows = new Map();
     this.status = this.addStatusBarItem();
@@ -300,7 +376,7 @@ class ActivityWatchPlugin extends Plugin {
     this.probeClient = null;
     this.client = null;
     this.token = '';
-    this.pendingChanges = [];
+    this.resetQueue();
     for (const owner of this.windows?.keys() || []) this.unwatchWindow(owner);
     this.clearSegment();
   }
@@ -348,9 +424,10 @@ class ActivityWatchPlugin extends Plugin {
 
   updateStatus(message = this.activityStatus || 'ready') {
     this.activityStatus = message;
+    const queued = this.pendingChanges.length + (this.retryBatch?.events.length ?? 0);
     const text = `ActivityWatch: ${!this.enabled ? 'off' : message || 'ready'}` +
       (this.enabled && this.delivery.changes.status ? ` | files: ${this.delivery.changes.status}` : '') +
-      (this.enabled && this.pendingChanges.length ? ` (${this.pendingChanges.length} queued)` : '') +
+      (this.enabled && queued ? ` (${queued} queued)` : '') +
       (this.droppedChanges ? ` (${this.droppedChanges} file events skipped)` : '') +
       (this.uncertainChanges ? ` (${this.uncertainChanges} unconfirmed)` : '');
     if (this.status && this.statusText !== text) {
@@ -361,7 +438,9 @@ class ActivityWatchPlugin extends Plugin {
 
   diagnostics() {
     return `${this.statusText}\nSession: ${this.sentPulses} heartbeats, ${this.sentChanges} file events acknowledged; ` +
-      `${this.pendingChanges.length} queued, ${this.inFlightChangeCount} in flight, ` +
+      `durable: ${this.durablePulses} heartbeats, ${this.durableChanges} file events; ${this.filteredEvents} filtered; ` +
+      `${this.uncertainPulses} heartbeats unconfirmed; ` +
+      `${this.pendingChanges.length} queued, ${this.retryBatch?.events.length ?? 0} awaiting retry, ${this.inFlightChangeCount} in flight, ` +
       `${this.droppedChanges} skipped, ${this.uncertainChanges} unconfirmed.`;
   }
 
@@ -371,7 +450,7 @@ class ActivityWatchPlugin extends Plugin {
     this.probeClient = client;
     try {
       let result = await client.probe();
-      if (readback && result === 'legacy API reachable' && this.probeClient === client) {
+      if (readback && ['legacy API reachable', 'Axum v1: durable writes reachable'].includes(result) && this.probeClient === client) {
         const [editor, changes] = await Promise.all([client.recordedCount('editor'), client.recordedCount('changes')]);
         result += `\nEditor: ${editor}\nFiles: ${changes}`;
       }
@@ -406,15 +485,21 @@ class ActivityWatchPlugin extends Plugin {
     this.uncertainChanges += this.inFlightChangeCount;
     this.inFlightChangeCount = 0;
     this.pendingChanges = [];
+    if (this.retryBatch) this.uncertainChanges += this.retryBatch.events.length;
+    if (this.retryPulse || this.inFlight) this.uncertainPulses++;
+    this.retryBatch = null;
+    this.retryPulse = null;
+    this.inFlight = false;
+    this.changeInFlight = false;
   }
 
   startClient() {
     this.client?.close();
     this.client = new LocalClient(this.settings.port, this.ids, this.token);
     this.delivery = { editor: deliveryState(), changes: deliveryState() };
+    this.resetQueue();
     this.inFlight = false;
     this.changeInFlight = false;
-    this.resetQueue();
   }
 
   setEnabled(enabled) {
@@ -515,6 +600,15 @@ class ActivityWatchPlugin extends Plugin {
   async tick(note) {
     const now = Date.now();
     const ready = this.retryReady('editor', now);
+    if (this.retryPulse) {
+      const pending = this.retryPulse;
+      if (now < Date.parse(pending.event.timestamp) || now - Date.parse(pending.event.timestamp) > MAX_CHANGE_AGE_MS) {
+        if (!this.inFlight) { this.retryPulse = null; this.uncertainPulses++; }
+      } else {
+        if (this.client && !this.inFlight && ready) await this.deliverPulse(pending.event, pending.id);
+        return;
+      }
+    }
     if (this.lastInteraction === null || now < this.lastInteraction ||
         now - this.lastInteraction >= this.settings.idleSeconds * 1000) {
       this.clearSegment();
@@ -534,20 +628,31 @@ class ActivityWatchPlugin extends Plugin {
       this.lastPulse = null;
     }
     if (this.lastPulse !== null && now - this.lastPulse < PULSE_MS) return;
-    const client = this.client;
     this.lastPulse = now;
-    this.inFlight = true;
     const event = { timestamp: new Date(now).toISOString(), duration: 0,
       data: noteData(this.settings, this.app.vault.getName(), note.file.path, note.mode, this.segment.id) };
+    await this.deliverPulse(event, randomUUID());
+  }
+
+  async deliverPulse(event, requestId) {
+    const client = this.client;
+    this.inFlight = true;
     try {
-      await client.send('editor', event);
+      const receipt = await client.send('editor', event, requestId);
       if (client === this.client) {
         this.sentPulses++;
+        if (receipt?.durable) { this.durablePulses++; this.filteredEvents += 1 - receipt.stored; }
+        this.retryPulse = null;
         this.delivery.editor = deliveryState();
         this.updateStatus(this.segment?.id === event.data.segment ? 'tracking' : 'ready');
       }
     } catch (error) {
       if (client === this.client) {
+        if (error.retryable || (this.retryPulse && error.notSubmitted)) this.retryPulse = { event, id: requestId };
+        else {
+          if (this.retryPulse || (!error.notSubmitted && !error.rejected)) this.uncertainPulses++;
+          this.retryPulse = null;
+        }
         this.segment = null;
         this.lastPulse = null;
         this.failDelivery('editor', error);
@@ -595,26 +700,52 @@ class ActivityWatchPlugin extends Plugin {
   }
 
   async drainChanges() {
-    if (this.changeInFlight || !this.client || !this.pendingChanges.length) return;
+    if (this.changeInFlight || !this.client || (!this.pendingChanges.length && !this.retryBatch)) return;
     const now = Date.now();
     this.expireChanges(now);
-    if (!this.pendingChanges.length || !this.retryReady('changes', now)) {
+    if (this.retryBatch && this.retryBatch.events.some(event => now < Date.parse(event.timestamp) || now - Date.parse(event.timestamp) > MAX_CHANGE_AGE_MS)) {
+      this.uncertainChanges += this.retryBatch.events.length;
+      this.retryBatch = null;
+    }
+    if ((!this.pendingChanges.length && !this.retryBatch) || !this.retryReady('changes', now)) {
       this.updateStatus();
       return;
     }
     const client = this.client;
     this.changeInFlight = true;
-    const batch = this.pendingChanges.splice(0, CHANGE_BATCH_SIZE);
+    const previous = this.retryBatch;
+    const requestId = previous?.id ?? randomUUID();
+    const batch = previous?.events ?? [];
+    if (!previous) {
+      while (batch.length < CHANGE_BATCH_SIZE && this.pendingChanges.length) {
+        const event = this.pendingChanges[0];
+        const bytes = Buffer.byteLength(JSON.stringify({ request_id: requestId, events: [...batch, event] }));
+        if (bytes > MAX_NATIVE_BODY) {
+          if (batch.length) break;
+          this.pendingChanges.shift();
+          this.droppedChanges++;
+          continue;
+        }
+        batch.push(this.pendingChanges.shift());
+      }
+      if (!batch.length) { this.changeInFlight = false; this.updateStatus(); return; }
+    }
+    this.retryBatch = null;
     this.inFlightChangeCount = batch.length;
     try {
-      await client.send('changes', batch);
+      const receipt = await client.send('changes', batch, requestId);
       if (client === this.client) {
         this.sentChanges += batch.length;
+        if (receipt?.durable) { this.durableChanges += batch.length; this.filteredEvents += batch.length - receipt.stored; }
         this.delivery.changes = deliveryState();
       }
     } catch (error) {
       if (client === this.client) {
-        if (error.notSubmitted === true) {
+        if (error.retryable || (previous && error.notSubmitted)) {
+          this.retryBatch = { events: batch, id: requestId };
+        } else if (error.rejected && !previous) {
+          this.droppedChanges += batch.length;
+        } else if (error.notSubmitted === true) {
           this.pendingChanges.unshift(...batch);
           this.droppedChanges += Math.max(0, this.pendingChanges.length - MAX_PENDING_CHANGES);
           this.pendingChanges.length = Math.min(this.pendingChanges.length, MAX_PENDING_CHANGES);

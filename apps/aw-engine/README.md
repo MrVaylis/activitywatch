@@ -17,18 +17,70 @@ sidecars `-wal`, `-shm`, `-journal` и проверяет готовность w
 SQLCipher в текущем slice не реализован; наличие `AW_DB_PASSWORD` вызывает
 ошибку при старте без вывода значения и без fallback на synthetic/plaintext.
 
+## Native durable профиль
+
+Для записи из Obsidian задайте `AW_ENGINE_WRITE_DIR` — абсолютный путь к новому
+пустому каталогу (или ранее созданному native-профилю). Например, в PowerShell:
+
+```powershell
+$env:AW_ENGINE_WRITE_DIR = 'C:\ActivityWatch\native-profile'
+$env:AW_ENGINE_PORT = '5600'
+& '.\aw-engine.exe'
+```
+
+Этот режим создаёт собственную SQLite БД `engine.sqlite3`, сохраняет WAL и
+`synchronous=FULL` и сообщает `mode: "durable", durable_writes: true` в info.
+Не совмещайте его с `AW_ENGINE_DB_PATH`, существующими profile overrides или
+legacy БД. Каталог проверяется, повторное открытие требует native-маркера и
+таблицы receipts; одновременно допускается только один engine. При отсутствии
+файла уже созданного профиля запуск отклоняется. API локальный и доверяет
+локальным процессам; он не предоставляет отдельной Bearer-аутентификации.
+
+### Durable ACK
+
+Создание bucket через POST принимает `{client, type, hostname: "!local", data}`.
+Повтор с теми же metadata безопасен; несовпадение возвращает 409. В режиме
+durable доступны две мутации:
+
+- `POST .../events`: `{"request_id":"unique-batch-id","events":[{"timestamp":"2025-01-01T10:00:00Z","duration":0,"data":{"eventType":"create"}}]}`;
+- `POST .../heartbeat`: `{"request_id":"unique-pulse-id","event":{"timestamp":"2025-01-01T10:00:00Z","duration":0,"data":{"segment":"example"}},"pulsetime":7}`.
+
+Успешный ответ (HTTP 200) имеет форму:
+
+```json
+{"api_version":"v1","mode":"durable","durable":true,"bucket_id":"example","receipt":{"request_id":"unique-batch-id","accepted":1,"event_ids":["1"]}}
+```
+
+Мутация и receipt с SHA-256 отпечатком нормализованной операции фиксируются
+в одной транзакции SQLite. HTTP 200 возвращается после успешного commit.
+В рамках одного профиля и bucket повтор того же `request_id` с тем же payload
+возвращает исходный receipt без повторной записи; другое содержимое — 409.
+После потери ответа можно повторить исходный запрос или прочитать receipt
+через GET `.../receipts/{request_id}` (404, если receipt отсутствует). ID
+сохранённых событий передаются строками для точности JavaScript. Heartbeat
+может обновить существующий event; `accepted` учитывает входные события, а
+`event_ids` — только сохранённые после серверной фильтрации приватности.
+Receipt — подтверждение операции, а не бессрочная гарантия наличия события
+после последующего изменения данных. Ledger хранится в native БД без TTL;
+его объём растёт с числом уникальных записей. Это отдельный write-slice,
+не завершение ADR-003, G2/G3, миграции legacy-профилей или SQLCipher.
+
 ## Endpoints
 
 | Method | Path | Назначение |
 |---|---|---|
 | GET | `/api/v1/health` | liveness без сведений о профиле или данных |
-| GET | `/api/v1/info` | версия aw-engine и синтетический `aw_models::Info` |
+| GET | `/api/v1/info` | версия aw-engine, mode и durable_writes |
 | GET | `/api/v1/buckets` | список buckets выбранного datastore |
 | GET | `/api/v1/buckets/{bucket_id}` | metadata одного bucket |
 | GET | `/api/v1/buckets/{bucket_id}/events` | до 100 events одного bucket |
 | GET | `/api/v1/buckets/{bucket_id}/events/count` | число events |
 | GET | `/api/v1/buckets/{bucket_id}/events/{event_id}` | один event |
-| POST | `/api/v1/query` | read-only Query DSL поверх синтетического datastore |
+| POST | `/api/v1/buckets/{bucket_id}` | создание bucket (durable) |
+| POST | `/api/v1/buckets/{bucket_id}/events` | атомарная запись до 16 events (durable) |
+| POST | `/api/v1/buckets/{bucket_id}/heartbeat` | heartbeat с durable ACK |
+| GET | `/api/v1/buckets/{bucket_id}/receipts/{request_id}` | сохранённый receipt (durable) |
+| POST | `/api/v1/query` | read-only Query DSL поверх выбранного datastore |
 
 Неизвестные API-пути возвращают JSON 404, неподдерживаемый метод известного
 пути — JSON 405. Legacy `/api/0` пока не объявляется реализованным или
@@ -56,9 +108,9 @@ HTML, favicon и `/_app/version.json` поддерживают условные 
 - Host должен быть `127.0.0.1:{port}` или `localhost:{port}`;
 - Origin, если передан, должен быть HTTP same-origin с Host;
 - не более 16 одновременных запросов и 4 blocking datastore/query tasks;
-- request timeout 3 секунды, JSON body до 16 KiB;
+- request timeout 3 секунды, JSON body до 16 KiB (events/heartbeat до 256 KiB);
 - Query DSL ограничен 8 timeperiods, 4 KiB кода, 250 ms и 64 KiB результата;
-- без `AW_ENGINE_DB_PATH` datastore создаётся через
+- без `AW_ENGINE_DB_PATH` и `AW_ENGINE_WRITE_DIR` datastore создаётся через
   `Datastore::new_in_memory(false)` и заполняется двумя фиксированными
   synthetic events;
 - с `AW_ENGINE_DB_PATH` открывается только существующая совместимая БД в

@@ -385,6 +385,8 @@ test('HTTP wire uses local bucket create, accepts 304, posts heartbeat and lifec
     req.on('data', chunk => { data += chunk; });
     req.on('end', () => {
       const body = data ? JSON.parse(data) : undefined;
+      if (req.url === '/api/v1/info') return res.writeHead(404).end();
+      if (req.url === '/api/0/info') return res.end(JSON.stringify({ version: 'test', hostname: 'synthetic' }));
       seen.push({ path: req.url, body, method: req.method, auth: req.headers.authorization });
       if (req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
@@ -453,7 +455,7 @@ test('read-only connection probe identifies legacy and native Axum without emitt
   assert.equal(await client.probe(), 'Axum v1: writing unsupported');
   assert.ok(seen.every(([method]) => method === 'GET'));
   await assert.rejects(client.send('editor', {}), error => error.message === 'Axum v1: writing unsupported' && error.notSubmitted === true);
-  assert.equal(seen.filter(([method]) => method === 'POST').length, 1);
+  assert.equal(seen.filter(([method]) => method === 'POST').length, 0);
   assert.ok(seen.every(([, url]) => !url.includes('heartbeat')));
 });
 
@@ -466,6 +468,7 @@ test('recorded count validates bucket ownership and reads only count metadata', 
   const server = http.createServer((req, res) => {
     seen.push([req.method, req.url]);
     const bucket = `/api/0/buckets/${ids.editor}`;
+    if (req.url === '/api/0/info') return res.end(JSON.stringify({ version: 'test', hostname: 'synthetic' }));
     if (req.url === bucket) return res.end(JSON.stringify({ id: ids.editor,
       client: conflict ? 'unrelated' : 'aw-watcher-obsidian', type: 'app.editor.activity' }));
     if (req.url === `${bucket}/events/count`) return res.end(JSON.stringify(count));
@@ -495,3 +498,157 @@ test('session-only API key is never persisted and is cleared on endpoint change'
   assert.equal(h.plugin.token, '');
   h.plugin.onunload();
 });
+
+test('native retries preserve heartbeat and batch identity, then clear acknowledged work', async () => {
+  const h = harness({ enabled: true, changes: true });
+  await nextTurn();
+  const calls = [];
+  const failed = new Set();
+  h.plugin.client.send = async (kind, events, id) => {
+    calls.push({ kind, events, id });
+    if (!failed.has(kind)) {
+      failed.add(kind);
+      throw Object.assign(new Error('Timeout'), { retryable: true });
+    }
+    return { durable: true, stored: kind === 'editor' ? 1 : events.length };
+  };
+  h.clock.now += 5000;
+  h.plugin.interact();
+  await nextTurn();
+  h.plugin.recordChange('create', new TFile('test.md'));
+  await h.plugin.drainChanges();
+  assert.ok(h.plugin.retryPulse);
+  assert.ok(h.plugin.retryBatch);
+  h.clock.now += 15000;
+  await h.plugin.tick();
+  await h.plugin.drainChanges();
+  assert.deepEqual(calls.filter(c => c.kind === 'editor')[0], calls.filter(c => c.kind === 'editor')[1]);
+  assert.deepEqual(calls.filter(c => c.kind === 'changes')[0], calls.filter(c => c.kind === 'changes')[1]);
+  assert.equal(h.plugin.durablePulses, 1);
+  assert.equal(h.plugin.durableChanges, 1);
+  assert.equal(h.plugin.retryPulse, null);
+  assert.equal(h.plugin.retryBatch, null);
+  h.plugin.onunload();
+});
+
+test('native protocol refuses an unrelated or non-durable ACK without legacy fallback', async t => {
+  const { LocalClient, bucketIds, parseSettings } = load();
+  const ids = bucketIds('ack-test', parseSettings(null).instance);
+  const client = new LocalClient(5600, ids);
+  t.after(() => client.close());
+  const calls = [];
+  client.request = async (method, endpoint, body, options) => {
+    calls.push({ method, endpoint, options });
+    if (endpoint === 'info') return { api_version: 'v1', mode: 'durable', durable_writes: true };
+    if (!endpoint.endsWith('/heartbeat')) return { api_version: 'v1', mode: 'durable', bucket: { id: ids.editor, ...body } };
+    return { api_version: 'v1', mode: 'durable', durable: false, bucket_id: ids.editor,
+      receipt: { request_id: body.request_id, accepted: 1, event_ids: ['1'] } };
+  };
+  await assert.rejects(client.send('editor', {}, 'request'), error => error.message === 'Invalid durable receipt' && error.retryable);
+  await assert.rejects(client.send('editor', {}, 'request'), /Invalid durable receipt/);
+  assert.ok(calls.every(call => call.options.prefix === '/api/v1'));
+  assert.equal(calls.filter(call => call.endpoint === 'info').length, 1);
+});
+
+test('real aw-engine: durable ACK, lost response, restart, merge, conflict and readback',
+  { skip: !process.env.AW_ENGINE_BIN, timeout: 60000 }, async t => {
+    const { spawn } = require('node:child_process');
+    const { once } = require('node:events');
+    const os = require('node:os');
+    const net = require('node:net');
+    const { setTimeout: delay } = require('node:timers/promises');
+    const { LocalClient, bucketIds, parseSettings } = load();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-obsidian-e2e-'));
+    const profile = path.join(root, 'profile');
+    const socket = net.createServer();
+    await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
+    const port = socket.address().port;
+    await new Promise(resolve => socket.close(resolve));
+    const ids = bucketIds('e2e', parseSettings(null).instance);
+    let child;
+    let client;
+    async function stop() {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGKILL');
+        await exited;
+      }
+      child = null;
+    }
+    t.after(async () => { client?.close(); await stop(); fs.rmSync(root, { recursive: true, force: true }); });
+    const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'LD_LIBRARY_PATH'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
+    Object.assign(env, { HOME: root, USERPROFILE: root, XDG_DATA_HOME: root, XDG_CONFIG_HOME: root,
+      AW_ENGINE_WRITE_DIR: profile, AW_ENGINE_PORT: String(port), RUST_LOG: 'error' });
+    async function request(url, body, headers = {}) {
+      const response = await fetch(`http://127.0.0.1:${port}/api/v1/${url}`, {
+        method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(5000),
+      });
+      return { status: response.status, body: await response.json() };
+    }
+    async function start() {
+      child = spawn(path.resolve(process.env.AW_ENGINE_BIN), [], { cwd: root, env, stdio: 'ignore' });
+      let spawnError;
+      child.on('error', error => { spawnError = error; });
+      for (let n = 0; n < 100; n++) {
+        if (spawnError) throw spawnError;
+        if (child.exitCode !== null) throw new Error(`aw-engine exited ${child.exitCode}`);
+        try { const info = await request('info'); if (info.body.durable_writes === true) return; } catch { /* wait for loopback */ }
+        await delay(50);
+      }
+      throw new Error('aw-engine readiness deadline exceeded');
+    }
+    await start();
+    client = new LocalClient(port, ids);
+    assert.equal(await client.probe(), 'Axum v1: durable writes reachable');
+    const pulse = { timestamp: '2025-01-01T10:00:00.000Z', duration: 0, data: { file: 'Markdown note', segment: 'e2e' } };
+    assert.equal((await client.send('editor', pulse, 'pulse-first')).durable, true);
+    const next = { ...pulse, timestamp: '2025-01-01T10:00:05.000Z' };
+    assert.equal((await client.send('editor', next, 'pulse-next')).stored, 1);
+    const editorPath = `buckets/${ids.editor}`;
+    const changesPath = `buckets/${ids.changes}`;
+    const changes = [0, 1].map(n => ({ ...pulse, data: { eventType: 'create', objectType: 'file', number: n } }));
+    const original = client.request.bind(client);
+    let lost = false;
+    client.request = async (...args) => {
+      const response = await original(...args);
+      if (!lost && args[0] === 'POST' && args[1].endsWith('/events')) {
+        lost = true;
+        assert.equal(response.durable, true);
+        throw new Error('Simulated loss of committed response');
+      }
+      return response;
+    };
+    await assert.rejects(client.send('changes', changes, 'batch-lost'), error => error.retryable === true);
+    assert.equal(lost, true);
+    await stop();
+    await start();
+    client.close();
+    client = new LocalClient(port, ids);
+    const receipt = await request(`${changesPath}/receipts/batch-lost`);
+    assert.equal(receipt.status, 200);
+    assert.equal(receipt.body.durable, true);
+    assert.equal(receipt.body.receipt.event_ids.length, 2);
+    const retries = await Promise.all([client.send('changes', changes, 'batch-lost'), client.send('changes', changes, 'batch-lost')]);
+    assert.ok(retries.every(ack => ack.durable && ack.stored === 2));
+    assert.deepEqual((await request(`${changesPath}/receipts/batch-lost`)).body, receipt.body);
+    assert.equal(await client.recordedCount('changes'), '2 stored events');
+    assert.equal(await client.recordedCount('editor'), '1 stored events');
+    assert.equal((await request(`${editorPath}/events`)).body.events[0].duration, 5);
+    assert.ok((await request(`${changesPath}/events`)).body.events.every(event => event.duration === 0));
+    const storedId = receipt.body.receipt.event_ids[0];
+    assert.equal((await request(`${changesPath}/events/${storedId}`)).body.event.data.eventType, 'create');
+    const query = await request('query', { timeperiods: ['2025-01-01T00:00:00Z/2025-01-02T00:00:00Z'],
+      query: [`events = query_bucket("${ids.editor}"); RETURN = events;`] });
+    assert.equal(query.status, 200);
+    assert.equal(query.body.mode, 'durable');
+    assert.equal(query.body.results[0].length, 1);
+    assert.equal(query.body.results[0][0].duration, 5);
+    assert.equal((await request(`${changesPath}/events`, { request_id: 'batch-lost', events: [changes[0]] })).status, 409);
+    assert.equal((await request(`${changesPath}/events`, { request_id: 'bad', events: [{ ...changes[0], id: 1 }] })).status, 400);
+    assert.equal((await request(`${changesPath}/events`, { request_id: 'blocked', events: changes }, { Origin: 'https://example.invalid' })).status, 403);
+    const large = { ...changes[0], data: { text: 'a'.repeat(20000) } };
+    assert.equal((await request(`${changesPath}/events`, { request_id: 'large', events: [large] })).status, 200);
+    assert.equal((await request(`${changesPath}/events`, { request_id: 'too-large', events: [{ ...large, data: { text: 'a'.repeat(270000) } }] })).status, 413);
+    assert.equal(await client.recordedCount('changes'), '3 stored events');
+  });
