@@ -209,3 +209,41 @@ SHA-256 проверенного Linux debug binary:
 Это транспортная основа M3.3/M4, без persistent queue, supervisor,
 автоматического сбора или интеграции notify/sync/desktop. M3/M4/M5/M7
 остаются открыты; Windows acceptance не выполнялась.
+
+## Срез 09.12.2026 — durable appearance setting
+
+`aw-server-rust` `760942b4000b6eb69366c6f3cf9235558e7aa714`: отдельный
+ledger для подтверждений настроек, запись/удаление и receipt в одной
+SQLite-транзакции, проверка отпечатка и откат при ошибке. Публичный v1 API
+ограничен типизированным `webui.appearance` (`system`, `light`, `dark`).
+POST/DELETE требуют request_id и durable mode; GET читает значение либо
+receipt. Повтор старой операции не перезаписывает более новую настройку.
+Embedded WebUI позволяет явно сохранить, применить и удалить тему профиля,
+не смешивая её с локальной настройкой браузера.
+
+Повторная ручная проверка в том же изолированном checkout trust-test,
+evidence: `/tmp/aw-priorities-20261209-V2sgyT3K/evidence/settings-*`.
+Хеши всех восьми изменённых исходников совпали с проверенными на хосте.
+
+| Проверка | Результат |
+|---|---|
+| aw-datastore | 127 PASS, 1 ignored |
+| Root workspace | 42 PASS |
+| aw-engine embedded-webui | 20 PASS, build PASS |
+| aw-engine Clippy, оба режима | PASS |
+| WebUI | 51 PASS / 242 assertions, svelte-check 0/0, standalone/static build PASS |
+| Production smoke | 28 HTTP routes PASS |
+| Native smoke synthetic/durable | по 37 HTTP routes; Chromium E2E PASS |
+
+Проверены отказ некорректного запроса и неподдерживаемой мутации,
+перезапуск с сохранённым receipt, конфликт request_id и транзакционный
+откат при ошибке ledger. Durable Chromium smoke подтвердил 105 событий,
+две страницы, отображение активности, Query Explorer, сохранение темы,
+reload/readback и удаление. SHA-256 Linux debug binary:
+`4f0841d805d754b7b3c5ae8b25c0737c8a03083830a655ebc9b5f9422eae1e96`.
+Тестовые процессы завершены. Пользовательские профили не затрагивались.
+
+Это первый типизированный контракт настройки, без полной settings/API
+parity. Остальные настройки, native agent, notify/sync/desktop, Windows
+acceptance и полный UI denominator остаются открытыми.
+G0–G9 OPEN, `RELEASE_NO_GO`.

@@ -7,7 +7,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aw_datastore::{Datastore, DatastoreError, DurableMutation, DurableReceipt, EventCursor};
+use aw_datastore::{
+    Datastore, DatastoreError, DurableMutation, DurableReceipt, DurableSettingReceipt, EventCursor,
+};
 use aw_models::{Bucket, BucketMetadata, Event, Info, Query};
 use aw_query::datatype::DataType;
 use aw_query::QueryError;
@@ -310,6 +312,14 @@ pub fn router(state: AppState, port: u16) -> Router {
     let app = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/info", get(info))
+        .route(
+            "/api/v1/settings/{key}",
+            get(get_setting).post(set_setting).delete(delete_setting),
+        )
+        .route(
+            "/api/v1/settings/{key}/receipts/{request_id}",
+            get(get_setting_receipt),
+        )
         .route("/api/v1/buckets", get(list_buckets))
         .route(
             "/api/v1/buckets/{bucket_id}",
@@ -926,6 +936,146 @@ async fn get_receipt(
     }))
 }
 
+const APPEARANCE_SETTING: &str = "settings.webui.appearance";
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum AppearancePreference {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SettingRequest {
+    request_id: String,
+    value: AppearancePreference,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteSettingRequest {
+    request_id: String,
+}
+
+#[derive(Serialize)]
+struct SettingResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    key: &'static str,
+    value: AppearancePreference,
+}
+
+#[derive(Serialize)]
+struct SettingReceiptResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    durable: bool,
+    receipt: DurableSettingReceipt,
+}
+
+fn appearance_key(key: &str) -> Result<&'static str, ApiError> {
+    if key == "webui.appearance" {
+        Ok(APPEARANCE_SETTING)
+    } else {
+        Err(ApiError::not_found())
+    }
+}
+
+async fn get_setting(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<SettingResponse>, ApiError> {
+    let Path(key) = path.map_err(|_| ApiError::bad_request())?;
+    let storage_key = appearance_key(&key)?;
+    let raw = datastore_call(&state, move |datastore| {
+        datastore.get_key_value(storage_key)
+    })
+    .await?;
+    let value = serde_json::from_str(&raw).map_err(|_| ApiError::internal_error())?;
+    Ok(Json(SettingResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        key: "webui.appearance",
+        value,
+    }))
+}
+
+async fn set_setting(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<SettingRequest>, JsonRejection>,
+) -> Result<Json<SettingReceiptResponse>, ApiError> {
+    require_durable(&state)?;
+    let Path(key) = path.map_err(|_| ApiError::bad_request())?;
+    let storage_key = appearance_key(&key)?;
+    let request = payload.map_err(map_json_rejection)?.0;
+    if !valid_key(&request.request_id, 64) {
+        return Err(ApiError::bad_request());
+    }
+    let hash = fingerprint("setting-set", &request)?;
+    let value = serde_json::to_string(&request.value).map_err(|_| ApiError::bad_request())?;
+    write_setting_receipt(state, storage_key, request.request_id, hash, Some(value)).await
+}
+
+async fn delete_setting(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<DeleteSettingRequest>, JsonRejection>,
+) -> Result<Json<SettingReceiptResponse>, ApiError> {
+    require_durable(&state)?;
+    let Path(key) = path.map_err(|_| ApiError::bad_request())?;
+    let storage_key = appearance_key(&key)?;
+    let request = payload.map_err(map_json_rejection)?.0;
+    if !valid_key(&request.request_id, 64) {
+        return Err(ApiError::bad_request());
+    }
+    let hash = fingerprint("setting-delete", &request)?;
+    write_setting_receipt(state, storage_key, request.request_id, hash, None).await
+}
+
+async fn write_setting_receipt(
+    state: AppState,
+    key: &'static str,
+    request_id: String,
+    hash: String,
+    value: Option<String>,
+) -> Result<Json<SettingReceiptResponse>, ApiError> {
+    let receipt = datastore_call(&state, move |datastore| {
+        datastore.durable_setting_write(key, &request_id, &hash, value)
+    })
+    .await?;
+    Ok(Json(SettingReceiptResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        durable: true,
+        receipt,
+    }))
+}
+
+async fn get_setting_receipt(
+    State(state): State<AppState>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Result<Json<SettingReceiptResponse>, ApiError> {
+    require_durable(&state)?;
+    let Path((key, request_id)) = path.map_err(|_| ApiError::bad_request())?;
+    let key = appearance_key(&key)?;
+    if !valid_key(&request_id, 64) {
+        return Err(ApiError::bad_request());
+    }
+    let receipt = datastore_call(&state, move |datastore| {
+        datastore.get_durable_setting_receipt(key, &request_id)
+    })
+    .await?;
+    Ok(Json(SettingReceiptResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        durable: true,
+        receipt,
+    }))
+}
+
 async fn list_buckets(State(state): State<AppState>) -> Result<Json<BucketsResponse>, ApiError> {
     let buckets = datastore_call(&state, |datastore| datastore.get_buckets()).await?;
     Ok(Json(BucketsResponse {
@@ -1254,6 +1404,239 @@ mod tests {
             .await
             .expect("bounded response body");
         serde_json::from_slice(&bytes).expect("JSON response")
+    }
+
+    #[tokio::test]
+    async fn native_appearance_receipts_survive_restart_and_replay_does_not_overwrite_newer_value()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("native");
+        let state = open_durable_profile(path.clone()).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        let url = "/api/v1/settings/webui.appearance";
+        let first = r#"{"request_id":"first","value":"dark"}"#;
+        let second = r#"{"request_id":"second","value":"light"}"#;
+        let delete = r#"{"request_id":"delete"}"#;
+        assert_eq!(
+            send(&app, Method::GET, url, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                url,
+                first,
+                TEST_HOST,
+                Some("https://example.invalid")
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                url,
+                r#"{"request_id":"null","value":null}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/settings/privacy_filters",
+                first,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        let response = send(&app, Method::POST, url, first, TEST_HOST, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let receipt = response_json(response).await;
+        assert_eq!(receipt["durable"], true);
+        assert_eq!(receipt["receipt"]["exists"], true);
+        assert_eq!(
+            send(&app, Method::POST, url, second, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            response_json(send(&app, Method::POST, url, first, TEST_HOST, None).await).await,
+            receipt
+        );
+        assert_eq!(
+            response_json(send(&app, Method::GET, url, "", TEST_HOST, None).await).await["value"],
+            "light"
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                url,
+                r#"{"request_id":"first","value":"system"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::DELETE,
+                url,
+                r#"{"request_id":"first"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+
+        let state = open_durable_profile(path.clone()).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        assert_eq!(
+            response_json(
+                send(
+                    &app,
+                    Method::GET,
+                    &format!("{url}/receipts/first"),
+                    "",
+                    TEST_HOST,
+                    None
+                )
+                .await
+            )
+            .await,
+            receipt
+        );
+        assert_eq!(
+            response_json(send(&app, Method::GET, url, "", TEST_HOST, None).await).await["value"],
+            "light"
+        );
+        let deleted =
+            response_json(send(&app, Method::DELETE, url, delete, TEST_HOST, None).await).await;
+        assert_eq!(deleted["receipt"]["exists"], false);
+        assert_eq!(
+            send(&app, Method::GET, url, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                url,
+                r#"{"request_id":"third","value":"system"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            response_json(send(&app, Method::DELETE, url, delete, TEST_HOST, None).await).await,
+            deleted
+        );
+        assert_eq!(
+            response_json(send(&app, Method::GET, url, "", TEST_HOST, None).await).await["value"],
+            "system"
+        );
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+
+        let conn = rusqlite::Connection::open(path.join("engine.sqlite3")).unwrap();
+        conn.execute_batch("CREATE TRIGGER test_fail_setting_receipt BEFORE INSERT ON aw_v1_setting_receipts BEGIN SELECT RAISE(ABORT, 'test receipt failure'); END;").unwrap();
+        drop(conn);
+        let state = open_durable_profile(path).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                url,
+                r#"{"request_id":"failure","value":"light"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            response_json(send(&app, Method::GET, url, "", TEST_HOST, None).await).await["value"],
+            "system"
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::GET,
+                &format!("{url}/receipts/failure"),
+                "",
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        drop(app);
+        state.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_appearance_rejects_mutation_in_synthetic_mode() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+        let path = "/api/v1/settings/webui.appearance";
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                path,
+                r#"{"request_id":"test","value":"dark"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::DELETE,
+                path,
+                r#"{"request_id":"test"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        state.close().await.unwrap();
     }
 
     #[tokio::test]

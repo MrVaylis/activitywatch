@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { getContext } from 'svelte';
+  import { getContext, onMount } from 'svelte';
   import { Monitor, Moon, Sun } from '@lucide/svelte';
   import Card from '#lib/components/ui/card.svelte';
   import { themeContextKey, type ThemePreference, type ThemeSettings } from '#lib/theme.ts';
+  import { nativeMode } from '#lib/api/index.ts';
+  import { NativeAppearanceClient, type AppearanceOperation, type ProfileAppearance } from '#lib/api/native-appearance.ts';
 
   const theme = getContext<ThemeSettings>(themeContextKey);
   const options = [
@@ -10,6 +12,49 @@
     { value: 'light', label: 'Светлая', description: 'Светлый фон и контрастный текст', icon: Sun },
     { value: 'dark', label: 'Тёмная', description: 'Тёмный фон и светлый текст', icon: Moon },
   ] satisfies { value: ThemePreference; label: string; description: string; icon: typeof Sun }[];
+
+  const nativeClient = new NativeAppearanceClient();
+  const controller = new AbortController();
+  let profile = $state<ProfileAppearance | null>(null);
+  let pending = $state<AppearanceOperation | null>(null);
+  let busy = $state(false);
+  let message = $state('');
+  let failure = $state(false);
+
+  async function refresh(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    message = '';
+    failure = false;
+    try {
+      profile = await nativeClient.read(controller.signal);
+    } catch {
+      if (!controller.signal.aborted) { profile = null; failure = true; message = 'Не удалось прочитать настройку профиля.'; }
+    } finally { busy = false; }
+  }
+
+  async function submit(value: ThemePreference | null): Promise<void> {
+    if (busy || profile?.mode !== 'durable') return;
+    const operation = pending ?? { requestId: crypto.randomUUID(), value };
+    pending = operation;
+    busy = true;
+    message = '';
+    failure = false;
+    try {
+      await nativeClient.write(operation, controller.signal);
+      pending = null;
+      message = operation.value === null ? 'Удаление подтверждено.' : 'Сохранение подтверждено.';
+      try { profile = await nativeClient.read(controller.signal); }
+      catch { profile = null; message += ' Не удалось перечитать профиль.'; failure = true; }
+    } catch {
+      if (!controller.signal.aborted) { failure = true; message = 'Подтверждение не получено. Перед повтором убедитесь, что открыт тот же профиль.'; }
+    } finally { busy = false; }
+  }
+
+  onMount(() => {
+    if (nativeMode) void refresh();
+    return () => controller.abort();
+  });
 </script>
 
 <Card class="p-4 sm:p-6">
@@ -45,3 +90,31 @@
     </p>
   </fieldset>
 </Card>
+
+{#if nativeMode}
+  <Card class="mt-4 space-y-3 p-4 sm:p-6">
+    <h2 class="text-base font-semibold">Тема локального профиля</h2>
+    <p class="text-sm text-muted-foreground">Выберите тему выше и сохраните её в текущем профиле. Настройка браузера остаётся отдельной.</p>
+    {#if busy}<p class="text-sm" role="status">Обращение к профилю…</p>{/if}
+    {#if profile}
+      <p class="text-sm">Сохранённая тема: {profile.value === null ? 'не задана' : options.find(option => option.value === profile?.value)?.label}.</p>
+      {#if profile.mode !== 'durable'}<p class="text-sm text-muted-foreground">Этот профиль не допускает запись.</p>{/if}
+    {/if}
+    <div class="flex flex-wrap gap-2">
+      <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50" disabled={busy} onclick={() => void refresh()}>Обновить</button>
+      {#if profile?.value}
+        <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50" disabled={busy} onclick={() => { if (profile?.value) theme.setPreference(profile.value); }}>Применить из профиля</button>
+      {/if}
+      {#if profile?.mode === 'durable'}
+        {#if pending}
+          <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50" disabled={busy} onclick={() => void submit(pending?.value ?? null)}>Повторить запрос</button>
+          <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50" disabled={busy} onclick={() => { pending = null; message = 'Повтор отменён. Обновите профиль для проверки результата.'; }}>Отказаться от повторной отправки</button>
+        {:else}
+          <button type="button" class="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50" disabled={busy} onclick={() => void submit(theme.preference)}>Сохранить в профиле</button>
+          <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50" disabled={busy || profile.value === null} onclick={() => void submit(null)}>Удалить настройку профиля</button>
+        {/if}
+      {/if}
+    </div>
+    {#if message}<p class="text-sm" class:text-red-600={failure} role={failure ? 'alert' : 'status'}>{message}</p>{/if}
+  </Card>
+{/if}

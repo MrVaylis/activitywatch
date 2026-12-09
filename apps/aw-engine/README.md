@@ -39,8 +39,8 @@ legacy БД. Каталог проверяется, повторное откр�
 ### Durable ACK
 
 Создание bucket через POST принимает `{client, type, hostname: "!local", data}`.
-Повтор с теми же metadata безопасен; несовпадение возвращает 409. В режиме
-durable доступны две мутации:
+Повтор с теми же metadata безопасен; несовпадение возвращает 409. Мутации
+событий в режиме durable:
 
 - `POST .../events`: `{"request_id":"unique-batch-id","events":[{"timestamp":"2025-01-01T10:00:00Z","duration":0,"data":{"eventType":"create"}}]}`;
 - `POST .../heartbeat`: `{"request_id":"unique-pulse-id","event":{"timestamp":"2025-01-01T10:00:00Z","duration":0,"data":{"segment":"example"}},"pulsetime":7}`.
@@ -81,6 +81,24 @@ Receipt — подтверждение операции, а не бессроч�
 | POST | `/api/v1/buckets/{bucket_id}/heartbeat` | heartbeat с durable ACK |
 | GET | `/api/v1/buckets/{bucket_id}/receipts/{request_id}` | сохранённый receipt (durable) |
 | POST | `/api/v1/query` | read-only Query DSL поверх выбранного datastore |
+| GET | `/api/v1/settings/webui.appearance` | тема выбранного профиля |
+| POST | `/api/v1/settings/webui.appearance` | сохранение темы с durable ACK |
+| DELETE | `/api/v1/settings/webui.appearance` | удаление настройки с durable ACK |
+| GET | `/api/v1/settings/webui.appearance/receipts/{request_id}` | сохранённый receipt настройки |
+
+### Настройки профиля
+
+Публичный контракт пока включает только `webui.appearance` со значениями
+`system`, `light` и `dark`. POST принимает `{"request_id":"unique-id","value":"dark"}`,
+DELETE — `{"request_id":"unique-id"}`. Отсутствующая настройка даёт 404;
+`null` в POST недопустим. Запись и удаление доступны только в durable mode.
+Receipt фиксируется в одной SQLite-транзакции с настройкой. Повтор того же
+request_id и нормализованной операции возвращает исходный receipt, не меняя
+более новое состояние. При конфликте операции или значения возвращается 409.
+После неоднозначного результата допускается прочитать receipt либо повторить
+неизменный запрос в том же профиле. Удаление выполняется только по явной команде.
+Embedded WebUI позволяет сохранить, применить и удалить тему выбранного профиля;
+локальная тема браузера остаётся самостоятельной настройкой.
 
 ### Чтение событий
 

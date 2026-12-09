@@ -302,6 +302,19 @@ try {
       assert.deepEqual(pageErrors, []);
     }
     console.log("Durable Activity/Timeline: 105 persisted synthetic events, both cursor pages, visible table and aggregates");
+    assert.equal((await page.goto(origin + "/settings/appearance")).status(), 200);
+    await page.getByText("Сохранённая тема: не задана.", { exact: true }).waitFor();
+    await page.locator('input[name="workspace-theme"][value="dark"]').check();
+    await page.getByRole("button", { name: "Сохранить в профиле" }).click();
+    await page.getByText("Сохранение подтверждено.", { exact: true }).waitFor();
+    await page.getByText("Сохранённая тема: Тёмная.", { exact: true }).waitFor();
+    assert.equal((await page.reload()).status(), 200);
+    await page.getByText("Сохранённая тема: Тёмная.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Удалить настройку профиля" }).click();
+    await page.getByText("Удаление подтверждено.", { exact: true }).waitFor();
+    await page.getByText("Сохранённая тема: не задана.", { exact: true }).waitFor();
+    assert.deepEqual(pageErrors, []);
+    console.log("Durable appearance: explicit save, reload/readback and delete");
   }
 
   for (const [extension, mime] of [
