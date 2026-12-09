@@ -189,3 +189,23 @@ SHA-256 проверенного Linux debug binary:
 Пользовательские профили, Windows x64, полный набор 209 UI cases,
 ресурсные бюджеты, native agent и дополнительные модули не проверялись
 этим срезом. M3/M6 остаются PARTIAL, G0–G9 OPEN, `RELEASE_NO_GO`.
+
+## Срез 09.12.2026 — локальный durable transport для Rust-потребителей
+
+`aw-server-rust` `779dc1032703d83ac87000dcd8eabf929888ec29` добавляет
+`aw_client_rust::native`: явный loopback-порт, запрет proxy и redirects,
+ограниченные timeouts/body/ACK, неизменяемые request_id и payload,
+проверку идентичности durable ACK и классификацию retryable errors.
+Повтор требует того же профиля и объекта PreparedWrite; автоматическая
+смена endpoint и запись без подтверждения отсутствуют.
+
+На trust-test: 33 library tests PASS, один отдельный real-engine test
+запущен явно и PASS, Clippy `--lib -- -D warnings` PASS. Интеграционный
+тест поднимает изолированный engine с новым временным SQLite-профилем,
+проверяет повтор создания bucket, повтор events/heartbeat и 409 при
+конфликте request_id. Evidence: `/tmp/aw-priorities-20261209-V2sgyT3K/evidence`
+(`client-v1-all.log`, `client-v1-real.log`, `client-v1-clippy.log`).
+
+Это транспортная основа M3.3/M4, без persistent queue, supervisor,
+автоматического сбора или интеграции notify/sync/desktop. M3/M4/M5/M7
+остаются открыты; Windows acceptance не выполнялась.
