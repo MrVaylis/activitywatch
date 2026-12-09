@@ -18,6 +18,7 @@
   import BucketsPanel from '#lib/components/buckets-panel.svelte';
   import TrendsPanel from '#lib/components/trends-panel.svelte';
   import AppearanceSettings from '#lib/components/appearance-settings.svelte';
+  import NotificationSettings from '#lib/components/notification-settings.svelte';
   import QueryExplorer from '#lib/components/query-explorer.svelte';
   import { activityApi as api, activityDate, activityPath, nativeMode } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
@@ -262,12 +263,14 @@
           aria-current={route.params?.group === group.id ? 'page' : undefined}
           class="rounded-xl border border-border bg-card p-4 motion-safe:transition-colors motion-safe:duration-100 hover:border-primary/40 hover:bg-accent/50 aria-[current=page]:border-primary aria-[current=page]:bg-primary/5"
           ><p class="text-sm font-semibold">{group.label}</p>
-          <p class="mt-1 text-xs text-muted-foreground">{group.id === 'appearance' ? 'Цветовая тема' : 'В разработке'}</p></a
+          <p class="mt-1 text-xs text-muted-foreground">{group.id === 'appearance' ? 'Цветовая тема' : group.id === 'notifications' ? 'Разрешение локальных уведомлений' : 'В разработке'}</p></a
         >
       {/each}
     </div>
     {#if route.params?.group === 'appearance'}
       <AppearanceSettings />
+    {:else if route.params?.group === 'notifications'}
+      <NotificationSettings />
     {:else}
       <Card class="p-5">
         <p class="text-sm font-medium">

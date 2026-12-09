@@ -315,6 +315,23 @@ try {
     await page.getByText("Сохранённая тема: не задана.", { exact: true }).waitFor();
     assert.deepEqual(pageErrors, []);
     console.log("Durable appearance: explicit save, reload/readback and delete");
+    assert.equal((await page.goto(origin + "/settings/notifications")).status(), 200);
+    await page.getByText("Уведомления: выключены.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Разрешить уведомления" }).click();
+    await page.getByText("Уведомления: разрешены.", { exact: true }).waitFor();
+    await page.reload();
+    await page.getByText("Уведомления: разрешены.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Выключить уведомления" }).click();
+    await page.getByText("Уведомления: выключены.", { exact: true }).waitFor();
+    console.log("Durable notification setting: default off, explicit enable, reload, disable");
+    const identity = (await (await fetchPath("/api/v1/info")).json()).profile_id;
+    await page.addInitScript((profileId) => Object.defineProperty(globalThis, "__AW_NATIVE_PROFILE_ID", { value: profileId }), identity);
+    const bound = page.waitForResponse((response) => response.url().startsWith(origin + "/api/v1/profile-bound/buckets") && response.request().headers()["x-aw-profile-id"] === identity);
+    assert.equal((await page.goto(origin + "/timeline?date=2025-01-01")).status(), 200);
+    assert.equal((await bound).status(), 200);
+    await page.getByText("105 интервалов · UTC", { exact: true }).waitFor();
+    assert.deepEqual(pageErrors, []);
+    console.log("Desktop profile-binding script: browser requests use pinned v1 routes");
   }
 
   for (const [extension, mime] of [

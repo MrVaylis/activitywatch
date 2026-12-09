@@ -43,12 +43,15 @@ legacy БД. Каталог проверяется, повторное откр�
 меняется при перезапуске engine. В synthetic/read-only он равен `null`.
 Локальные потребители, сохраняющие операции для повторной доставки,
 должны сохранять также этот идентификатор. Используйте отдельный префикс
-`/api/v1/profile-bound/` для info, settings, buckets, events, heartbeat
-и receipts, передавая `X-AW-Profile-Id`. На поддерживаемых маршрутах без
+`/api/v1/profile-bound/` для info, settings, buckets, events (включая
+count и event ID), query, heartbeat и receipts, передавая `X-AW-Profile-Id`.
+На поддерживаемых маршрутах без
 заголовка или с некорректным заголовком возвращается 400; несовпадение
 профиля даёт 409. Отдельный префикс не позволяет старому engine молча
 принять запрос без проверки идентичности. Обычные v1-маршруты сохранены.
-WebUI использует привязанные маршруты для сохранения и удаления темы.
+WebUI использует привязанные маршруты для настроек профиля. При явном
+desktop attach все native API-запросы WebUI закрепляются за выбранным ID.
+Info содержит `embedded_webui`, отражающий наличие встроенного UI.
 Идентификатор не является секретом или механизмом авторизации и
 копируется вместе с БД; правила восстановления и fork профилей требуют
 отдельного решения по P09.
@@ -102,11 +105,17 @@ Receipt — подтверждение операции, а не бессроч�
 | POST | `/api/v1/settings/webui.appearance` | сохранение темы с durable ACK |
 | DELETE | `/api/v1/settings/webui.appearance` | удаление настройки с durable ACK |
 | GET | `/api/v1/settings/webui.appearance/receipts/{request_id}` | сохранённый receipt настройки |
+| GET | `/api/v1/settings/aw-notify.enabled` | разрешение ручных уведомлений |
+| POST | `/api/v1/settings/aw-notify.enabled` | сохранение boolean с durable ACK |
+| DELETE | `/api/v1/settings/aw-notify.enabled` | удаление разрешения с durable ACK |
+| GET | `/api/v1/settings/aw-notify.enabled/receipts/{request_id}` | сохранённый receipt настройки |
 
 ### Настройки профиля
 
-Публичный контракт пока включает только `webui.appearance` со значениями
-`system`, `light` и `dark`. POST принимает `{"request_id":"unique-id","value":"dark"}`,
+Публичный контракт включает `webui.appearance` со значениями
+`system`, `light` и `dark`, а также `aw-notify.enabled` (`true`/`false`).
+POST принимает `{"request_id":"unique-id","value":"dark"}` либо
+`{"request_id":"unique-id","value":true}` для разрешения уведомлений,
 DELETE — `{"request_id":"unique-id"}`. Отсутствующая настройка даёт 404;
 `null` в POST недопустим. Запись и удаление доступны только в durable mode.
 Receipt фиксируется в одной SQLite-транзакции с настройкой. Повтор того же
@@ -116,6 +125,8 @@ request_id и нормализованной операции возвращае
 неизменный запрос в том же профиле. Удаление выполняется только по явной команде.
 Embedded WebUI позволяет сохранить, применить и удалить тему выбранного профиля;
 локальная тема браузера остаётся самостоятельной настройкой.
+Отсутствующее или удалённое разрешение уведомлений означает opt-out.
+Изменение разрешения в WebUI не запускает Notify автоматически.
 
 ### Чтение событий
 

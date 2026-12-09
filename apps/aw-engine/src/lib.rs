@@ -401,6 +401,8 @@ pub fn router(state: AppState, port: u16) -> Router {
     // заголовок профиля, не примет отложенную мутацию нового клиента.
     let app = app
         .route("/api/v1/profile-bound/info", get(info))
+        .route("/api/v1/profile-bound/buckets", get(list_buckets))
+        .route("/api/v1/profile-bound/query", post(query))
         .route(
             "/api/v1/profile-bound/settings/{key}",
             get(get_setting).post(set_setting).delete(delete_setting),
@@ -422,6 +424,14 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route(
             "/api/v1/profile-bound/buckets/{bucket_id}/heartbeat",
             post(heartbeat).layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/profile-bound/buckets/{bucket_id}/events/count",
+            get(get_event_count),
+        )
+        .route(
+            "/api/v1/profile-bound/buckets/{bucket_id}/events/{event_id}",
+            get(get_event),
         )
         .route(
             "/api/v1/profile-bound/buckets/{bucket_id}/receipts/{request_id}",
@@ -461,6 +471,7 @@ struct InfoResponse {
     server: Info,
     durable_writes: bool,
     profile_id: Option<String>,
+    embedded_webui: bool,
 }
 
 #[derive(Serialize)]
@@ -782,6 +793,7 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
         mode: state.mode.as_str(),
         durable_writes: state.mode == DataMode::Durable,
         profile_id: state.profile_id.as_deref().map(str::to_owned),
+        embedded_webui: cfg!(feature = "embedded-webui"),
         server: Info {
             hostname: if synthetic {
                 "aw-engine-synthetic".to_owned()
@@ -1021,8 +1033,6 @@ async fn get_receipt(
     }))
 }
 
-const APPEARANCE_SETTING: &str = "settings.webui.appearance";
-
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum AppearancePreference {
@@ -1031,11 +1041,48 @@ enum AppearancePreference {
     Dark,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(untagged)]
+enum SettingValue {
+    Appearance(AppearancePreference),
+    Enabled(bool),
+}
+
+#[derive(Clone, Copy)]
+struct SettingSpec {
+    key: &'static str,
+    storage_key: &'static str,
+}
+
+impl SettingSpec {
+    fn resolve(key: &str) -> Result<Self, ApiError> {
+        match key {
+            "webui.appearance" => Ok(Self {
+                key: "webui.appearance",
+                storage_key: "settings.webui.appearance",
+            }),
+            "aw-notify.enabled" => Ok(Self {
+                key: "aw-notify.enabled",
+                storage_key: "settings.aw-notify.enabled",
+            }),
+            _ => Err(ApiError::not_found()),
+        }
+    }
+
+    fn accepts(self, value: &SettingValue) -> bool {
+        matches!(
+            (self.key, value),
+            ("webui.appearance", SettingValue::Appearance(_))
+                | ("aw-notify.enabled", SettingValue::Enabled(_))
+        )
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SettingRequest {
     request_id: String,
-    value: AppearancePreference,
+    value: SettingValue,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1049,7 +1096,7 @@ struct SettingResponse {
     api_version: &'static str,
     mode: &'static str,
     key: &'static str,
-    value: AppearancePreference,
+    value: SettingValue,
 }
 
 #[derive(Serialize)]
@@ -1060,29 +1107,24 @@ struct SettingReceiptResponse {
     receipt: DurableSettingReceipt,
 }
 
-fn appearance_key(key: &str) -> Result<&'static str, ApiError> {
-    if key == "webui.appearance" {
-        Ok(APPEARANCE_SETTING)
-    } else {
-        Err(ApiError::not_found())
-    }
-}
-
 async fn get_setting(
     State(state): State<AppState>,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<SettingResponse>, ApiError> {
     let Path(key) = path.map_err(|_| ApiError::bad_request())?;
-    let storage_key = appearance_key(&key)?;
+    let spec = SettingSpec::resolve(&key)?;
     let raw = datastore_call(&state, move |datastore| {
-        datastore.get_key_value(storage_key)
+        datastore.get_key_value(spec.storage_key)
     })
     .await?;
     let value = serde_json::from_str(&raw).map_err(|_| ApiError::internal_error())?;
+    if !spec.accepts(&value) {
+        return Err(ApiError::internal_error());
+    }
     Ok(Json(SettingResponse {
         api_version: API_VERSION,
         mode: state.mode.as_str(),
-        key: "webui.appearance",
+        key: spec.key,
         value,
     }))
 }
@@ -1094,14 +1136,21 @@ async fn set_setting(
 ) -> Result<Json<SettingReceiptResponse>, ApiError> {
     require_durable(&state)?;
     let Path(key) = path.map_err(|_| ApiError::bad_request())?;
-    let storage_key = appearance_key(&key)?;
+    let spec = SettingSpec::resolve(&key)?;
     let request = payload.map_err(map_json_rejection)?.0;
-    if !valid_key(&request.request_id, 64) {
+    if !valid_key(&request.request_id, 64) || !spec.accepts(&request.value) {
         return Err(ApiError::bad_request());
     }
     let hash = fingerprint("setting-set", &request)?;
     let value = serde_json::to_string(&request.value).map_err(|_| ApiError::bad_request())?;
-    write_setting_receipt(state, storage_key, request.request_id, hash, Some(value)).await
+    write_setting_receipt(
+        state,
+        spec.storage_key,
+        request.request_id,
+        hash,
+        Some(value),
+    )
+    .await
 }
 
 async fn delete_setting(
@@ -1111,13 +1160,13 @@ async fn delete_setting(
 ) -> Result<Json<SettingReceiptResponse>, ApiError> {
     require_durable(&state)?;
     let Path(key) = path.map_err(|_| ApiError::bad_request())?;
-    let storage_key = appearance_key(&key)?;
+    let spec = SettingSpec::resolve(&key)?;
     let request = payload.map_err(map_json_rejection)?.0;
     if !valid_key(&request.request_id, 64) {
         return Err(ApiError::bad_request());
     }
     let hash = fingerprint("setting-delete", &request)?;
-    write_setting_receipt(state, storage_key, request.request_id, hash, None).await
+    write_setting_receipt(state, spec.storage_key, request.request_id, hash, None).await
 }
 
 async fn write_setting_receipt(
@@ -1145,7 +1194,7 @@ async fn get_setting_receipt(
 ) -> Result<Json<SettingReceiptResponse>, ApiError> {
     require_durable(&state)?;
     let Path((key, request_id)) = path.map_err(|_| ApiError::bad_request())?;
-    let key = appearance_key(&key)?;
+    let key = SettingSpec::resolve(&key)?.storage_key;
     if !valid_key(&request_id, 64) {
         return Err(ApiError::bad_request());
     }
@@ -1582,6 +1631,83 @@ mod tests {
         drop(other_app);
         state.close().await.unwrap();
         other.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_notify_setting_is_typed_opt_in_and_durable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("native");
+        let state = open_durable_profile(path.clone()).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        let url = "/api/v1/settings/aw-notify.enabled";
+        assert_eq!(
+            send(&app, Method::GET, url, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        for invalid in [
+            r#"{"request_id":"bad","value":"true"}"#,
+            r#"{"request_id":"bad","value":"dark"}"#,
+            r#"{"request_id":"bad","value":null}"#,
+        ] {
+            assert_eq!(
+                send(&app, Method::POST, url, invalid, TEST_HOST, None)
+                    .await
+                    .status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let enabled = r#"{"request_id":"on","value":true}"#;
+        let disabled = r#"{"request_id":"off","value":false}"#;
+        let first = send(&app, Method::POST, url, enabled, TEST_HOST, None).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let receipt = response_json(first).await;
+        assert_eq!(receipt["receipt"]["key"], "settings.aw-notify.enabled");
+        assert_eq!(
+            send(&app, Method::POST, url, disabled, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            response_json(send(&app, Method::POST, url, enabled, TEST_HOST, None).await).await,
+            receipt
+        );
+        assert_eq!(
+            response_json(send(&app, Method::GET, url, "", TEST_HOST, None).await).await["value"],
+            false
+        );
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+        let state = open_durable_profile(path).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        assert_eq!(
+            response_json(send(&app, Method::GET, url, "", TEST_HOST, None).await).await["value"],
+            false
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::DELETE,
+                url,
+                r#"{"request_id":"delete"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&app, Method::GET, url, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        drop(app);
+        state.close().await.unwrap();
     }
 
     #[tokio::test]

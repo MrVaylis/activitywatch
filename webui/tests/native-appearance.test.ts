@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { ApiError } from '../src/lib/api/errors';
-import { NativeAppearanceClient } from '../src/lib/api/native-appearance';
+import { NativeAppearanceClient, NativeNotificationClient } from '../src/lib/api/native-appearance';
+import { HttpApiTransport } from '../src/lib/api/http-transport';
 import type { ApiRequest, ApiTransport } from '../src/lib/api/types';
 
 const profileId = '0123456789abcdef0123456789abcdef';
@@ -50,4 +51,28 @@ describe('NativeAppearanceClient', () => {
     const invalid = mock({ api_version: 'v1', mode: 'durable', profile_id: null });
     await expect(invalid.client.read(signal)).rejects.toThrow();
   });
+});
+
+test('notification setting is typed and bound to the same profile', async () => {
+  const calls: ApiRequest[] = [];
+  const responses = [envelope, { ...envelope, key: 'aw-notify.enabled', value: false }, { ...envelope, durable: true, receipt: { request_id: 'enable', key: 'settings.aw-notify.enabled', exists: true } }];
+  const transport: ApiTransport = { async request<T>(request: ApiRequest) { calls.push(request); return responses.shift() as T; } };
+  const client = new NativeNotificationClient(transport);
+  expect(await client.read(signal)).toEqual({ mode: 'durable', profileId, value: false });
+  await client.write({ requestId: 'enable', profileId, value: true }, signal);
+  expect(calls[2]).toMatchObject({ method: 'POST', path: '/v1/profile-bound/settings/aw-notify.enabled', profileId, body: { request_id: 'enable', value: true } });
+});
+
+test('desktop attachment binds native reads and rejects conflicting or legacy requests', async () => {
+  const calls: Array<{ url: string; profile: string | null }> = [];
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), profile: new Headers(init?.headers).get('X-AW-Profile-Id') });
+    return Response.json(envelope);
+  }) as typeof fetch;
+  const transport = new HttpApiTransport('/api', undefined, fetcher, profileId);
+  await transport.request({ method: 'GET', path: '/v1/buckets', signal });
+  await transport.request({ method: 'GET', path: '/v1/profile-bound/info', profileId, signal });
+  await expect(transport.request({ method: 'GET', path: '/v1/info', profileId: 'f'.repeat(32), signal })).rejects.toThrow();
+  await expect(transport.request({ method: 'GET', path: '/0/info', signal })).rejects.toThrow();
+  expect(calls).toEqual([{ url: '/api/v1/profile-bound/buckets', profile: profileId }, { url: '/api/v1/profile-bound/info', profile: profileId }]);
 });
