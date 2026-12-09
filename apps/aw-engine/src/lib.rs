@@ -7,13 +7,13 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aw_datastore::{Datastore, DatastoreError, DurableMutation, DurableReceipt};
+use aw_datastore::{Datastore, DatastoreError, DurableMutation, DurableReceipt, EventCursor};
 use aw_models::{Bucket, BucketMetadata, Event, Info, Query};
 use aw_query::datatype::DataType;
 use aw_query::QueryError;
 use axum::body::Body;
-use axum::extract::rejection::{JsonRejection, PathRejection};
-use axum::extract::{Path, Request, State};
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{Path, Query as QueryParams, Request, State};
 use axum::http::header::{CONTENT_TYPE, HOST, ORIGIN};
 use axum::http::uri::{Authority, Uri};
 use axum::http::{HeaderValue, StatusCode};
@@ -35,6 +35,7 @@ const DATA_MODE: &str = "synthetic";
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
 const MAX_WRITE_BODY_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_EVENT_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_EVENTS_PER_RESPONSE: u64 = 100;
 const MAX_QUERY_PERIODS: usize = 8;
 const MAX_QUERY_BYTES: usize = 4 * 1024;
@@ -387,6 +388,65 @@ struct EventsResponse {
     api_version: &'static str,
     mode: &'static str,
     events: Vec<Event>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventPageParams {
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    limit: Option<u64>,
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventCountParams {
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+}
+
+fn validate_event_range(
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+) -> Result<(), ApiError> {
+    if start.zip(end).is_some_and(|(start, end)| start > end) {
+        return Err(ApiError::bad_request());
+    }
+    Ok(())
+}
+
+fn decode_event_cursor(value: &str) -> Result<EventCursor, ApiError> {
+    let mut parts = value.split(':');
+    let mut next = || {
+        parts
+            .next()
+            .and_then(|part| part.parse::<i64>().ok())
+            .ok_or_else(ApiError::bad_request)
+    };
+    let cursor = EventCursor {
+        start_ns: next()?,
+        end_ns: next()?,
+        id: next()?,
+    };
+    if parts.next().is_some() || cursor.start_ns > cursor.end_ns {
+        return Err(ApiError::bad_request());
+    }
+    Ok(cursor)
+}
+
+fn encode_event_cursor(event: &Event) -> Result<String, ApiError> {
+    let start = event
+        .timestamp
+        .timestamp_nanos_opt()
+        .ok_or_else(ApiError::internal_error)?;
+    let end = event
+        .calculate_endtime()
+        .timestamp_nanos_opt()
+        .ok_or_else(ApiError::internal_error)?;
+    let id = event.id.ok_or_else(ApiError::internal_error)?;
+    Ok(format!("{start}:{end}:{id}"))
 }
 
 #[derive(Serialize)]
@@ -891,26 +951,61 @@ async fn get_bucket(
 async fn get_events(
     State(state): State<AppState>,
     path: Result<Path<String>, PathRejection>,
-) -> Result<Json<EventsResponse>, ApiError> {
+    params: Result<QueryParams<EventPageParams>, QueryRejection>,
+) -> Result<Response, ApiError> {
     let Path(bucket_id) = path.map_err(|_| ApiError::bad_request())?;
-    let events = datastore_call(&state, move |datastore| {
-        datastore.get_events(&bucket_id, None, None, Some(MAX_EVENTS_PER_RESPONSE))
+    let QueryParams(params) = params.map_err(|_| ApiError::bad_request())?;
+    validate_event_range(params.start, params.end)?;
+    let limit = params.limit.unwrap_or(MAX_EVENTS_PER_RESPONSE);
+    if !(1..=MAX_EVENTS_PER_RESPONSE).contains(&limit) {
+        return Err(ApiError::bad_request());
+    }
+    let cursor = params
+        .cursor
+        .as_deref()
+        .map(decode_event_cursor)
+        .transpose()?;
+    let mut events = datastore_call(&state, move |datastore| {
+        datastore.get_event_page(&bucket_id, params.start, params.end, limit + 1, cursor)
     })
     .await?;
-    Ok(Json(EventsResponse {
-        api_version: API_VERSION,
-        mode: state.mode.as_str(),
-        events,
-    }))
+    let mut has_more = events.len() > limit as usize;
+    events.truncate(limit as usize);
+    loop {
+        let next_cursor = if has_more {
+            events.last().map(encode_event_cursor).transpose()?
+        } else {
+            None
+        };
+        let payload = EventsResponse {
+            api_version: API_VERSION,
+            mode: state.mode.as_str(),
+            events,
+            next_cursor,
+        };
+        let bytes = serde_json::to_vec(&payload).map_err(|_| ApiError::internal_error())?;
+        if bytes.len() <= MAX_EVENT_RESPONSE_BYTES {
+            return Ok(json_response_bytes(bytes));
+        }
+        events = payload.events;
+        if events.len() <= 1 {
+            return Err(ApiError::response_too_large());
+        }
+        events.truncate(events.len() / 2);
+        has_more = true;
+    }
 }
 
 async fn get_event_count(
     State(state): State<AppState>,
     path: Result<Path<String>, PathRejection>,
+    params: Result<QueryParams<EventCountParams>, QueryRejection>,
 ) -> Result<Json<EventCountResponse>, ApiError> {
     let Path(bucket_id) = path.map_err(|_| ApiError::bad_request())?;
+    let QueryParams(params) = params.map_err(|_| ApiError::bad_request())?;
+    validate_event_range(params.start, params.end)?;
     let count = datastore_call(&state, move |datastore| {
-        datastore.get_event_count(&bucket_id, None, None)
+        datastore.get_event_count(&bucket_id, params.start, params.end)
     })
     .await?;
     Ok(Json(EventCountResponse {
@@ -999,11 +1094,15 @@ fn bounded_json_response<T: Serialize>(payload: &T) -> Result<Response, ApiError
         return Err(ApiError::response_too_large());
     }
 
+    Ok(json_response_bytes(bytes))
+}
+
+fn json_response_bytes(bytes: Vec<u8>) -> Response {
     let mut response = Response::new(Body::from(bytes));
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    Ok(response)
+    response
 }
 
 #[cfg(not(feature = "embedded-webui"))]
@@ -1393,6 +1492,94 @@ mod tests {
         .await;
         assert_eq!(response_json(event).await["event"]["id"], event_id);
         state.close().await.expect("close synthetic datastore");
+    }
+
+    #[tokio::test]
+    async fn event_pages_preserve_order_and_range_without_duplicate_rows() {
+        let state = test_state().await;
+        let app = router(state.clone(), TEST_PORT);
+        let path = "/api/v1/buckets/aw-engine.synthetic/events";
+        let first = response_json(
+            send(
+                &app,
+                Method::GET,
+                &format!("{path}?limit=1"),
+                "",
+                TEST_HOST,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(first["events"][0]["data"]["app"], "synthetic-browser");
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let second = response_json(
+            send(
+                &app,
+                Method::GET,
+                &format!("{path}?limit=1&cursor={cursor}"),
+                "",
+                TEST_HOST,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(second["events"][0]["data"]["app"], "synthetic-editor");
+        assert!(second["next_cursor"].is_null());
+        let range = "start=2025-01-01T00:00:10Z&end=2025-01-01T00:00:20Z";
+        let result = response_json(
+            send(
+                &app,
+                Method::GET,
+                &format!("{path}?{range}"),
+                "",
+                TEST_HOST,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(result["events"].as_array().unwrap().len(), 1);
+        assert_eq!(result["events"][0]["duration"], 30.0);
+        let count = response_json(
+            send(
+                &app,
+                Method::GET,
+                &format!("{path}/count?{range}"),
+                "",
+                TEST_HOST,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(count["count"], 1);
+        for invalid in [
+            "limit=0",
+            "limit=-1",
+            "limit=101",
+            "limit=NaN",
+            "cursor=bad",
+            "start=invalid",
+            "start=2025-01-02T00:00:00Z&end=2025-01-01T00:00:00Z",
+        ] {
+            let response = send(
+                &app,
+                Method::GET,
+                &format!("{path}?{invalid}"),
+                "",
+                TEST_HOST,
+                None,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+            assert_eq!(
+                response_json(response).await["error"]["code"],
+                "bad_request"
+            );
+        }
+        state.close().await.unwrap();
     }
 
     #[tokio::test]

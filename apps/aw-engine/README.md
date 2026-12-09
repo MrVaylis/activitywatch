@@ -73,14 +73,29 @@ Receipt — подтверждение операции, а не бессроч�
 | GET | `/api/v1/info` | версия aw-engine, mode и durable_writes |
 | GET | `/api/v1/buckets` | список buckets выбранного datastore |
 | GET | `/api/v1/buckets/{bucket_id}` | metadata одного bucket |
-| GET | `/api/v1/buckets/{bucket_id}/events` | до 100 events одного bucket |
-| GET | `/api/v1/buckets/{bucket_id}/events/count` | число events |
+| GET | `/api/v1/buckets/{bucket_id}/events` | ограниченная выдача events с диапазоном и курсором |
+| GET | `/api/v1/buckets/{bucket_id}/events/count` | число events в том же диапазоне |
 | GET | `/api/v1/buckets/{bucket_id}/events/{event_id}` | один event |
 | POST | `/api/v1/buckets/{bucket_id}` | создание bucket (durable) |
 | POST | `/api/v1/buckets/{bucket_id}/events` | атомарная запись до 16 events (durable) |
 | POST | `/api/v1/buckets/{bucket_id}/heartbeat` | heartbeat с durable ACK |
 | GET | `/api/v1/buckets/{bucket_id}/receipts/{request_id}` | сохранённый receipt (durable) |
 | POST | `/api/v1/query` | read-only Query DSL поверх выбранного datastore |
+
+### Чтение событий
+
+Параметры `start` и `end` (RFC 3339) необязательны. Выбираются исходные
+события, пересекающие включительный диапазон; timestamp и duration не
+обрезаются. `limit` — целое число от 1 до 100, по умолчанию 100. Ответ
+содержит `events` и `next_cursor` (строка либо `null`). Для следующей
+страницы передайте полученный курсор в `cursor` с теми же диапазоном и
+bucket. Сортировка: start DESC, end ASC, id ASC. Размер ответа ограничен
+512 KiB, поэтому страница может содержать меньше `limit` событий; продолжать
+нужно до `next_cursor: null`. Если одна запись превышает лимит, возвращается
+явная ошибка. Невалидные параметры дают JSON 400. `events/count` принимает
+тот же диапазон. Чтение идёт по текущему состоянию: страницы не образуют
+транзакционный snapshot при параллельных изменениях. Курсор передаётся
+строкой без преобразования чисел в JavaScript.
 
 Неизвестные API-пути возвращают JSON 404, неподдерживаемый метод известного
 пути — JSON 405. Legacy `/api/0` пока не объявляется реализованным или
