@@ -247,3 +247,39 @@ reload/readback и удаление. SHA-256 Linux debug binary:
 parity. Остальные настройки, native agent, notify/sync/desktop, Windows
 acceptance и полный UI denominator остаются открытыми.
 G0–G9 OPEN, `RELEASE_NO_GO`.
+
+## Срез 09.12.2026 — профильный контракт и локальная очередь native agent
+
+- `aw-server-rust` `47d5286ba72fb4923d34cc44fad6bc7ee24353e1`: отдельный
+  опциональный бинарник `aw-agent` в существующем `aw-client-rust`, SQLite
+  FIFO, ограничение 256 batches / 16 MiB payloads, неизменяемые request IDs,
+  повторная доставка и удаление только после верифицированного durable ACK.
+  CLI принимает только явно переданные JSON events, не запускает сборщики.
+- Root `b1861e6b416e7cbb7bca1e62c992f874a835af75`: постоянный `profile_id`,
+  отдельный `/api/v1/profile-bound/` контракт с обязательным заголовком,
+  проверка профиля на engine и в клиенте WebUI при read/write/retry темы.
+  Старые v1-маршруты сохранены; профильный ID не заменяет авторизацию.
+
+Проверки на `trust-test` в отдельном архивном checkout от `4d2d1fc`
+с закреплёнными исходниками сабмодулей и проверенными SHA-256 изменённых
+файлов. Rust 1.99.0, Bun 1.4.5, Chromium 158.0.8127.36.
+Evidence: `/tmp/aw-native-remaining-20261209-KhV8LOAm/evidence`.
+
+| Проверка | Результат |
+|---|---|
+| Root workspace, Clippy, API build | 43 PASS, Clippy/build PASS |
+| aw-engine embedded-webui | 21 PASS, build PASS |
+| WebUI | 52 PASS / 246 assertions, svelte-check 0/0, static build PASS |
+| Native Chromium smoke | synthetic и durable PASS, по 37 HTTP routes; 105 synthetic events в durable profile, сохранение/чтение/удаление темы |
+| aw-client-rust с feature agent | 36 PASS, 1 отдельно запущенный real-engine E2E PASS |
+| aw-agent binary | Linux debug build PASS |
+| aw-client-rust Clippy | `--all-targets --no-deps -- -D warnings` PASS; полная проверка зависимостей остановилась на существующем `collapsible_if` в `aw-datastore/src/worker.rs` |
+
+Real-engine E2E проверил сохранение pending batch при потере ACK,
+недоступности engine, повторный запуск с тем же profile ID, доставку без
+дублирования и отказ записи в другой профиль. Проверки проводились на
+временных синтетических данных. Профильный ID копируется с БД, очередь
+plaintext; политика backup/fork, SQLCipher и P09 открыты. В M4/M5 появился
+CLI доставки, но сборщики, резидентный supervisor, системный tray,
+Windows x64, полный API/UI parity и интеграция Notify/Sync/Desktop не
+завершены. G0–G9 OPEN, `RELEASE_NO_GO`.
