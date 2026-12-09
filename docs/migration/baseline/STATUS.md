@@ -283,3 +283,66 @@ plaintext; политика backup/fork, SQLCipher и P09 открыты. В M4/
 CLI доставки, но сборщики, резидентный supervisor, системный tray,
 Windows x64, полный API/UI parity и интеграция Notify/Sync/Desktop не
 завершены. G0–G9 OPEN, `RELEASE_NO_GO`.
+
+## Срез 09.12.2026 — native API/UI, Notify, Sync и Desktop
+
+- `aw-server-rust` `76c0e3650c2b1615c3a572aeda17d68dc453550d`: типизированный
+  opt-in `aw-notify.enabled`, проверка разрешённых значений на уровне
+  datastore, ограниченное чтение native-клиентом с привязкой к профилю.
+- `aw-server-rust` `a7fbd81aacf66e7fa21402ea7fc7dea55b9beedc`: явный
+  `aw-sync native-copy` между двумя локальными durable engine с разными
+  profile ID. Dry-run, до 31 дня / 256 событий / 8 MiB подготовленных
+  payloads, отдельный bucket происхождения, стабильные request IDs,
+  durable receipts и повтор без дублирования. Это append-only copy,
+  без folder protocol, удаления, обновления событий и автоматического sync.
+  Чтение страниц не образует транзакционный snapshot.
+- Root `faf3c6e6d85a5e13facc1b7189405eaff558bd42`: profile-bound list,
+  event count, event ID и Query DSL, `embedded_webui` в info,
+  сохранение/чтение/удаление boolean setting, экран уведомлений и общий
+  типизированный клиент настроек. Отсутствующее разрешение означает off.
+  Desktop WebUI закрепляет все native API-запросы за явно выбранным ID.
+- `aw-notify` `9a0acad504d518ff7cb0808d4dfc155107b40f88`: ручной
+  `native-checkin` с обязательным портом, profile ID, bucket и диапазоном
+  до 24 часов / 20 000 событий. Проверка opt-in до чтения и перед доставкой;
+  вывод суммы длительностей, без legacy fallback и автоматического расписания.
+- Root `c8fc66bd1e90290dd07287632db38b6930a57318`: новый сквозной smoke
+  `scripts/tests/migration_api/native_consumers_smoke.py`, закрепление Notify.
+- `aw-tauri` `f6f1408ffa27247610cabeb3e485ffe87c71ad19`, root
+  `6d36216700e0c43f90b04cb69949b9866678c6b8`: отдельный desktop attach
+  `--port ... --native-profile-id ...`, проверка durable engine и embedded UI
+  до открытия окна, навигация ограничена исходным loopback origin. Не запускает
+  legacy writer, tray, manager или autostart. Notify и Tauri закреплены на
+  `aw-server-rust` `a7fbd81`.
+
+Ручная проверка в изолированном архивном checkout на `trust-test` от
+`13226a3` с проверенными SHA-256 исходников, включая финальную сверку 20
+файлов исходников и lockfiles. Evidence:
+`/tmp/aw-native-consumers-20261209-TzNdCntQ/evidence`.
+
+| Проверка | Результат |
+|---|---|
+| Root workspace, Clippy | 44 PASS, Clippy PASS |
+| aw-engine embedded-webui | 22 PASS, build PASS |
+| aw-datastore library | 67 PASS, 1 ignored |
+| aw-client-rust | 36 PASS, 1 отдельно запущенный real-engine E2E PASS, Clippy `--all-targets --no-deps` PASS |
+| aw-sync | 97 PASS, Linux debug build PASS |
+| aw-notify workspace | 25 PASS (2 + 22 + 1 doctest), Linux debug build PASS |
+| WebUI | 54 PASS / 251 assertions, svelte-check 0/0, static build PASS |
+| Native Chromium smoke | synthetic и durable PASS, по 37 HTTP routes; профильные настройки и desktop-bound transport PASS |
+| Sync/Notify combined E2E | PASS: dry-run, 105 events, replay без дубликатов, отказ чужого профиля; opt-in/opt-out и 52,5 минуты синтетической активности |
+| Tauri | Windows locked metadata PASS, серверная ревизия совпадает; Linux `cargo check --tests --locked` PASS, targeted native origin test 1 PASS (123 filtered out) |
+
+Первоначальный отказ записи notification setting исправлен расширением
+типизированного allowlist datastore. Sync собран после настройки системного
+OpenSSL. Для Desktop отсутствующие dev-зависимости предоставлены изолированным
+Nix shell, иконки сгенерированы штатным `npm run tauri icon`. Проверки не
+использовали пользовательские профили. Первый запуск собранного Desktop
+unit-test остановился на отсутствии `libgdk-3.so.0` в runtime search path;
+после задания `LD_LIBRARY_PATH` из Nix-зависимостей целевой тест прошёл.
+Chromium smoke проверяет браузерную
+часть Desktop, но не является приёмкой нативного WebView.
+
+Открыты полный набор 209 UI cases, остальные API/setting mutations, native
+Notify scheduler/lease/telemetry, Sync v1/v2 folder protocol и дельты/удаления,
+native desktop supervisor/tray/packaging, Windows x64 и GUI acceptance.
+G0–G9 остаются OPEN, `RELEASE_NO_GO`.
