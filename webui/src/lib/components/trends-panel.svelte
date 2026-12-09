@@ -1,10 +1,10 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { api } from '#lib/api/index.ts';
+  import { activityApi as api, activityDate, nativeMode } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
   import { loadDataset, type Dataset } from '#lib/activity/dataset.ts';
-  import { categoryName, fixtureDate, formatDuration, selectRows } from '#lib/activity/model.ts';
+  import { categoryName, formatDuration, selectRows } from '#lib/activity/model.ts';
   import {
     groupTrendRows,
     trendDevices,
@@ -23,7 +23,7 @@
   const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeZone: 'UTC' });
   const fieldClass = 'rounded-lg border border-input bg-background p-2 text-sm';
   let period = $state<TrendPeriod>(7);
-  let date = $state(fixtureDate);
+  let date = $state(activityDate);
   let grouping = $state<TrendGrouping>('day');
   let category = $state('');
   let refresh = $state(0);
@@ -75,7 +75,7 @@
 
 <div class="space-y-6">
   <div>
-    <Badge variant="success">Синтетические данные</Badge>
+    <Badge variant="success">{nativeMode ? 'Native API v1' : 'Синтетические данные'}</Badge>
     <h1 class="mt-3 text-3xl font-semibold tracking-tight">Тренды</h1>
     <p class="mt-2 text-sm text-muted-foreground">
       Сравнение активности устройства с предыдущим периодом такой же длины · UTC

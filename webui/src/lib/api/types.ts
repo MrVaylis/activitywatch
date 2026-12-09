@@ -12,7 +12,7 @@ export interface BucketMetadata {
   type: string;
   client: string;
   hostname: string;
-  created: string;
+  created: string | null;
   name: string;
   data: Record<string, JsonValue>;
   last_updated?: string;

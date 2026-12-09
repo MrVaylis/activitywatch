@@ -110,7 +110,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
     });
   }
   if (normalizedPath === '/timeline') {
-    return route('timeline', 'Лента событий', 'Хронологический список синтетических событий', true);
+    return route('timeline', 'Лента событий', 'Хронологический список событий', true);
   }
   if (first === 'trends' && segments.length <= 2) {
     return route(
@@ -122,12 +122,12 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
     );
   }
   if (normalizedPath === '/report')
-    return route('report', 'Отчёты', 'Сводка и экспорт синтетической активности', true);
+    return route('report', 'Отчёты', 'Сводка и экспорт активности', true);
   if (normalizedPath === '/query')
     return route(
       'query',
       'Query explorer',
-      'Исследование Query DSL на синтетическом native API',
+      'Исследование Query DSL на локальном native API',
       true,
     );
   if (normalizedPath === '/alerts')

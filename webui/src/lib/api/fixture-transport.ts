@@ -128,7 +128,7 @@ export class FixtureTransport implements ApiTransport {
       existing.push(...inserted);
       const latestTimestamp = inserted.reduce(
         (latest, event) => (event.timestamp > latest ? event.timestamp : latest),
-        bucket.last_updated ?? bucket.created,
+        bucket.last_updated ?? bucket.created ?? '',
       );
       bucket.last_updated = latestTimestamp;
       bucket.data = { ...bucket.data, event_count: existing.length };

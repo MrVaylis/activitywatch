@@ -8,7 +8,7 @@
 
 <svelte:head>
   <title>ActivityWatch · Local workspace</title>
-  <meta name="description" content="Локальный интерфейс ActivityWatch на синтетических данных" />
+  <meta name="description" content="Локальный интерфейс ActivityWatch" />
 </svelte:head>
 
 <AppShell>

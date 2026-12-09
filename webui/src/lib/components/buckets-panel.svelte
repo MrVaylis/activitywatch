@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type BucketMetadata } from '#lib/api/index.ts';
+  import { activityApi as api, nativeMode, type BucketMetadata } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
   import { loadDataset } from '#lib/activity/dataset.ts';
   import { bucketExport, formatTimestamp } from '#lib/activity/model.ts';
@@ -46,7 +46,7 @@
       const data = await loadDataset(api, {}, operation.signal);
       if (!operation.signal.aborted)
         downloadFixture(
-          'fixture-buckets.json',
+          `${nativeMode ? 'activitywatch' : 'fixture'}-buckets.json`,
           JSON.stringify(bucketExport(data.buckets, data.events), null, 2),
           'application/json',
         );
@@ -63,10 +63,10 @@
 <div class="space-y-5">
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div>
-      <Badge variant="success">Синтетические данные</Badge>
+      <Badge variant="success">{nativeMode ? 'Native API v1' : 'Синтетические данные'}</Badge>
       <h1 class="mt-3 text-3xl font-semibold tracking-tight">Источники данных</h1>
       <p class="mt-2 text-sm text-muted-foreground">
-        Bucket metadata, устройства и события fixture.
+        Метаданные источников, устройства и события выбранного профиля.
       </p>
     </div>
     <div class="flex flex-wrap gap-2">

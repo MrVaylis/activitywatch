@@ -4,14 +4,15 @@
   import { NativeQueryClient } from '#lib/api/native-query.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
   import { customRange } from '#lib/activity/model.ts';
+  import { activityDate, nativeMode } from '#lib/api/index.ts';
   import { onDestroy } from 'svelte';
 
   const client = new NativeQueryClient();
   const request = new RequestState<{ json: string; truncated: boolean; elapsedMs: number }>();
   const previewLimit = 64_000;
 
-  let from = $state('2025-01-01');
-  let to = $state('2025-01-01');
+  let from = $state(nativeMode ? activityDate : '2025-01-01');
+  let to = $state(nativeMode ? activityDate : '2025-01-01');
   let query = $state('RETURN = [];');
   let validationError = $state('');
 
@@ -51,8 +52,8 @@
   <div>
     <h1 class="text-3xl font-semibold tracking-tight">Query Explorer</h1>
     <p class="mt-2 text-sm text-muted-foreground">
-      Выполнение Query DSL через локальный /api/v1 на синтетическом backend. Для этого среза
-      требуется same-origin Axum API; рабочие профили не поддерживаются.
+      Выполнение Query DSL через локальный /api/v1 на выбранном профиле. Запрос отправляется
+      по вашему действию на тот же origin.
     </p>
   </div>
 

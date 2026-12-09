@@ -149,3 +149,43 @@ Windows x64, ресурсы, browser/WebView matrix, полные 209 UI cases, 
 pages и пользовательские профили в этом срезе не проверялись. Диапазон и
 объём events v1 остаются следующим контрактом перед подключением экранов
 активности. M3/M6 остаются PARTIAL, G0–G9 OPEN, `RELEASE_NO_GO`.
+
+## Срез 09.12.2026 — диапазоны событий и native activity views
+
+- `aw-server-rust` `368a9d783f4cd7fc3fb3600570a3e6faa8dc3edd`: строгое
+  чтение событий с keyset-пагинацией, стабильный порядок при совпадении
+  временных границ, ошибка при повреждённой записи.
+- Root `26c1edf6ae93e3926148fdf4d8da65818475153a`: `/api/v1` принимает
+  диапазон RFC 3339, `limit` 1–100, курсор и возвращает `next_cursor`;
+  count принимает тот же диапазон. Ответ ограничен 512 KiB. Страницы
+  читают текущее состояние, а не общий транзакционный snapshot.
+- Embedded WebUI подключает Dashboard, Activity, Timeline, Buckets,
+  Trends и Query Explorer к выбранному datastore. Ошибки не подменяются
+  fixture-данными. Standalone/dev остаются демонстрационными режимами.
+  WebUI ограничивает объём выборки и предлагает сузить диапазон.
+
+Ручная проверка изменённых исходников на `trust-test` в отдельном
+архивном checkout от `3f2816a` с 18 закреплёнными сабмодулями;
+evidence: `/tmp/aw-priorities-20261209-V2sgyT3K/evidence`.
+Rust 1.99.0, Bun 1.4.5, Node 22.23.5, Chromium 158.0.8127.36.
+
+| Проверка | Результат |
+|---|---|
+| aw-datastore | 127 PASS, 1 ignored |
+| Root workspace | 40 PASS |
+| aw-engine с embedded-webui | 18 PASS, build и Clippy PASS |
+| WebUI | 48 PASS / 235 assertions, svelte-check 0/0, standalone/static build PASS |
+| Production smoke | 28 HTTP routes PASS |
+| Native smoke synthetic/durable | по 37 HTTP routes; Chromium E2E PASS в обоих режимах |
+
+Durable smoke использовал отдельный временный SQLite-профиль со 105
+синтетическими событиями. Подтверждены две страницы API, отображение
+Activity/Timeline и результаты Query Explorer. Первый запуск Chromium
+был заблокирован отсутствием бинарника в Nix store; точный пакет
+восстановлен из подписанного кэша Nix, повторный запуск успешен.
+SHA-256 проверенного Linux debug binary:
+`a1d5070ba194ff9cfcc5fd5c1ad2cba2cacf7973192ebc016deb3116513664c6`.
+
+Пользовательские профили, Windows x64, полный набор 209 UI cases,
+ресурсные бюджеты, native agent и дополнительные модули не проверялись
+этим срезом. M3/M6 остаются PARTIAL, G0–G9 OPEN, `RELEASE_NO_GO`.

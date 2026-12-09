@@ -29,9 +29,18 @@ describe('NativeQueryClient', () => {
     ]);
   });
 
-  test('refuses to execute a query against read-only non-synthetic data', async () => {
-    const { calls, transport } = mockTransport({ api_version: 'v1', mode: 'read_only' });
-    await expect(new NativeQueryClient(transport).run(query, new AbortController().signal)).rejects.toMatchObject({ status: 409 });
+  test('queries explicitly selected read-only and durable profiles', async () => {
+    for (const mode of ['read_only', 'durable']) {
+      const envelope = { api_version: 'v1', mode };
+      const { calls, transport } = mockTransport(envelope, { ...envelope, results: [[]] });
+      await expect(new NativeQueryClient(transport).run(query, new AbortController().signal)).resolves.toEqual([[]]);
+      expect(calls).toHaveLength(2);
+    }
+  });
+
+  test('refuses an unknown backend mode before dispatching query', async () => {
+    const { calls, transport } = mockTransport({ api_version: 'v1', mode: 'unknown' });
+    await expect(new NativeQueryClient(transport).run(query, new AbortController().signal)).rejects.toMatchObject({ status: 502 });
     expect(calls).toHaveLength(1);
   });
 

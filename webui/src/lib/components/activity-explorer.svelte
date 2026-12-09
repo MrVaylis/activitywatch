@@ -2,7 +2,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { onDestroy } from 'svelte';
-  import { api } from '#lib/api/index.ts';
+  import { activityApi as api, activityDate, nativeMode } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
   import type { EventRange } from '#lib/api/types.ts';
   import { loadDataset, type Dataset } from '#lib/activity/dataset.ts';
@@ -15,7 +15,6 @@
     customRange,
     eventCsv,
     eventRows,
-    fixtureDate,
     formatDuration,
     formatTimestamp,
     periodRange,
@@ -43,8 +42,8 @@
   let regex = $state(false);
   let minDuration = $state(0);
   let excludeAfk = $state(false);
-  let fromDraft = $state(fixtureDate);
-  let toDraft = $state(fixtureDate);
+  let fromDraft = $state(activityDate);
+  let toDraft = $state(activityDate);
   let controlError = $state('');
   let exportError = $state('');
   let exporting = $state(false);
@@ -67,8 +66,8 @@
   );
   let date = $derived(
     kind === 'activity'
-      ? (params.date ?? fixtureDate)
-      : (page.url.searchParams.get('date') ?? fixtureDate),
+      ? (params.date ?? activityDate)
+      : (page.url.searchParams.get('date') ?? activityDate),
   );
   let host = $derived(kind === 'activity' ? (params.host ?? '@all') : localHost);
   let windowOnly = $derived(kind === 'activity' || kind === 'report' || kind === 'work-report');
@@ -236,7 +235,7 @@
             ])
           : JSON.stringify(
               {
-                fixture: true,
+                fixture: !nativeMode,
                 range: rangeState.range,
                 duration: total,
                 categories: categoryGroups,
@@ -245,7 +244,7 @@
               2,
             );
       downloadFixture(
-        `fixture-report.${format}`,
+        `${nativeMode ? 'activitywatch' : 'fixture'}-report.${format}`,
         content,
         format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json',
       );
@@ -255,7 +254,7 @@
           ? eventCsv(rows)
           : JSON.stringify(
               {
-                fixture: true,
+                fixture: !nativeMode,
                 intervals: rows.map((row) => ({
                   bucket_id: row.bucket.id,
                   event_id: row.event.id,
@@ -268,7 +267,7 @@
               2,
             );
       downloadFixture(
-        `fixture-events.${format}`,
+        `${nativeMode ? 'activitywatch' : 'fixture'}-events.${format}`,
         content,
         format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json',
       );
@@ -284,10 +283,10 @@
     exportError = '';
     try {
       const metadata = selectedBucket;
-      const events = await api.getEvents(id, {}, controller.signal, 'fixture-export');
+      const events = await api.getEvents(id, {}, controller.signal, 'bucket-export');
       if (!controller.signal.aborted && params.id === id)
         downloadFixture(
-          'fixture-bucket.json',
+          `${nativeMode ? 'activitywatch' : 'fixture'}-bucket.json`,
           JSON.stringify(bucketExport({ [id]: metadata }, { [id]: events }), null, 2),
           'application/json',
         );
@@ -304,10 +303,10 @@
 <div class="activity-explorer min-w-0 space-y-4 sm:space-y-6">
   <div class="flex flex-wrap items-center justify-between gap-2 sm:items-end sm:gap-3">
     <div class="min-w-0 flex-1 basis-40">
-      <Badge variant="success">Синтетические данные</Badge>
+      <Badge variant="success">{nativeMode ? 'Native API v1' : 'Синтетические данные'}</Badge>
       <h1 class="mt-1.5 break-words text-2xl font-semibold tracking-tight sm:mt-3 sm:text-3xl">{title}</h1>
       <p class="mt-1 text-xs text-muted-foreground sm:mt-2 sm:text-sm">
-        Диапазоны UTC · только события из локального fixture transport
+        Диапазоны UTC · {nativeMode ? 'данные выбранного локального профиля' : 'демонстрационные данные'}
       </p>
     </div>
     <Button variant="outline" class="min-h-10 px-3 sm:px-4" onclick={reload} disabled={exporting}>Обновить</Button>
@@ -315,10 +314,10 @@
 
   {#if kind === 'activity' && params.viewId && !['default', 'summary'].includes(params.viewId)}
     <Card class="p-4 text-sm" role="status"
-      >Представление «{params.viewId}» не существует в fixture. Показана сводка.
+      >Представление «{params.viewId}» пока не поддерживается. Показана сводка.
       <a
         class="text-primary underline"
-        href={`/activity/${encodeURIComponent(host)}/day/${fixtureDate}/view/summary`}
+        href={`/activity/${encodeURIComponent(host)}/day/${activityDate}/view/summary`}
         >Открыть стандартное представление</a
       >.</Card
     >
@@ -476,12 +475,12 @@
       >Исправьте период или <a
         class="text-primary underline"
         href={kind === 'activity'
-          ? `/activity/${encodeURIComponent(host)}/day/${fixtureDate}/view/summary`
+          ? `/activity/${encodeURIComponent(host)}/day/${activityDate}/view/summary`
           : page.url.pathname}>сбросьте диапазон</a
       >.</Card
     >
   {:else if request.status === 'loading' || request.status === 'idle'}
-    <Card class="p-6 text-sm" role="status">Загрузка синтетических событий…</Card>
+    <Card class="p-6 text-sm" role="status">Загрузка событий…</Card>
   {:else if request.status === 'error'}
     <Card class="space-y-3 p-5"
       ><p role="alert" class="text-sm text-red-600 dark:text-red-400">{request.error}</p>
@@ -511,7 +510,7 @@
           </div>
           <div>
             <dt class="text-muted-foreground">Создан</dt>
-            <dd>{formatTimestamp(selectedBucket.created)}</dd>
+            <dd>{selectedBucket.created ? formatTimestamp(selectedBucket.created) : '—'}</dd>
           </div>
           <div>
             <dt class="text-muted-foreground">Обновлён / всего событий</dt>
@@ -564,7 +563,7 @@
     </Card>
     <p class="text-xs text-muted-foreground">
       {windowOnly ? 'Сводка использует window events.' : 'Лента включает выбранные источники.'} Пересечения
-      источников суммируются; это fixture-метрика без legacy multidevice deduplication.
+      источников суммируются; объединение параллельных интервалов разных устройств пока не поддерживается.
     </p>
     {#if windowOnly}<div class="activity-groups grid min-w-0 gap-3 lg:grid-cols-3 lg:gap-4">
         <GroupSummary

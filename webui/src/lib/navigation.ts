@@ -1,4 +1,5 @@
 import type { Component } from 'svelte';
+import { activityPath } from './api/index';
 import {
   Activity,
   Bell,
@@ -33,7 +34,7 @@ export const navigationGroups: NavigationGroup[] = [
     items: [
       { href: '/home', label: 'Обзор', icon: LayoutDashboard },
       {
-        href: '/activity/fixture-host/day/2024-11-04/view/summary',
+        href: activityPath,
         label: 'Активность',
         icon: Activity,
       },

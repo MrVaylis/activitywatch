@@ -19,10 +19,11 @@
   import TrendsPanel from '#lib/components/trends-panel.svelte';
   import AppearanceSettings from '#lib/components/appearance-settings.svelte';
   import QueryExplorer from '#lib/components/query-explorer.svelte';
-  import { api } from '#lib/api/index.ts';
+  import { activityApi as api, activityDate, activityPath, nativeMode } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
   import type { ActivityEvent, BucketMetadata, ServerInfo } from '#lib/api/types.ts';
-  import { formatDuration } from '#lib/activity/model.ts';
+  import { eventRows, formatDuration, periodRange } from '#lib/activity/model.ts';
+  import { loadDataset } from '#lib/activity/dataset.ts';
   import { settingsGroups } from '#lib/navigation.ts';
   import { resolveLegacyRoute } from '#lib/navigation/legacy-routes.ts';
 
@@ -52,7 +53,14 @@
       void bucketsState.load((signal) => api.getBuckets(signal));
     }
     if (!retryFailedOnly || eventsState.status === 'error') {
-      void eventsState.load((signal) => api.getEvents('fixture-window', {}, signal));
+      void eventsState.load(async (signal) => {
+        if (!nativeMode) return api.getEvents('fixture-window', {}, signal);
+        const range = periodRange('day', activityDate);
+        const dataset = await loadDataset(api, range, signal);
+        return eventRows(dataset.buckets, dataset.events, range)
+          .sort((a, b) => b.start - a.start)
+          .map(({ event, duration, start }) => ({ ...event, timestamp: new Date(start).toISOString(), duration }));
+      });
     }
   }
 
@@ -86,18 +94,18 @@
       <div class="relative flex flex-col justify-between gap-4 md:flex-row md:items-end">
         <div class="max-w-2xl">
           <div class="flex flex-wrap items-center gap-2">
-            <Badge variant="success">Синтетический профиль</Badge>
-            <span class="text-[11px] text-muted-foreground">04 ноября 2024 · UTC</span>
+            <Badge variant="success">{nativeMode && !infoState.data?.testing ? 'Локальный профиль' : 'Синтетический профиль'}</Badge>
+            <span class="text-[11px] text-muted-foreground">{activityDate} · UTC</span>
           </div>
           <h1 class="mt-4 text-2xl font-semibold leading-tight tracking-tight sm:text-[38px]">
             Ваша активность, в фокусе
           </h1>
           <p class="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
-            Локальный обзор событий и времени в приложениях на демонстрационных данных.
+            Локальный обзор событий и времени в приложениях {nativeMode ? 'за выбранный день' : 'на демонстрационных данных'}.
           </p>
         </div>
         <a
-          href="/activity/fixture-host/day/2024-11-04/view/summary"
+          href={activityPath}
           class="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm motion-safe:transition-colors motion-safe:duration-100 hover:bg-primary/90"
         >
           Открыть активность <ArrowRight size={16} />
@@ -106,13 +114,13 @@
     </section>
 
     {#if homePending}
-      <Card class="p-4 text-sm text-muted-foreground" role="status">Загрузка синтетических данных…</Card>
+      <Card class="p-4 text-sm text-muted-foreground" role="status">Загрузка данных…</Card>
     {/if}
     {#if homeFailed}
       <Card class="space-y-3 border-red-500/30 p-4 text-sm">
         <div class="space-y-1 text-red-600 dark:text-red-400" role="alert">
           {#if infoState.status === 'error'}
-            <p>Ошибка загрузки синтетического профиля. {infoState.error}</p>
+            <p>Ошибка загрузки профиля. {infoState.error}</p>
           {/if}
           {#if bucketsState.status === 'error'}<p>Не удалось загрузить источники данных.</p>{/if}
           {#if eventsState.status === 'error'}<p>Не удалось загрузить события.</p>{/if}
@@ -129,7 +137,7 @@
         <p class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           {bucketsState.status === 'success' ? bucketList.length : '—'}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground">Тестовые источники</p>
+        <p class="mt-1 text-[11px] text-muted-foreground">{nativeMode ? 'В выбранном профиле' : 'Тестовые источники'}</p>
       </Card>
       <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
@@ -147,7 +155,7 @@
         <p class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
           {eventsState.status === 'success' ? (eventsState.data?.length ?? 0) : '—'}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground">В тестовой выборке</p>
+        <p class="mt-1 text-[11px] text-muted-foreground">В выборке</p>
       </Card>
       <Card class="p-3 sm:p-5">
         <div class="flex items-center justify-between text-muted-foreground">
@@ -166,7 +174,7 @@
           <div>
             <h2 class="text-base font-semibold">Последние события</h2>
             <p class="mt-1 text-xs text-muted-foreground">
-              Синтетическая последовательность по UTC
+              События по UTC
             </p>
           </div>
           <a href="/timeline" class="text-xs font-semibold text-primary hover:underline"

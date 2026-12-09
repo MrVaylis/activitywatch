@@ -26,6 +26,7 @@ await new Promise((done, reject) =>
 );
 
 const profile = await mkdtemp(join(tmpdir(), "aw-native-smoke-"));
+const durable = process.env.AW_TEST_NATIVE_DURABLE === "1";
 const origin = `http://127.0.0.1:${port}`;
 const commandEnv = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !key.startsWith("AW_")),
@@ -39,6 +40,7 @@ const server = spawn(resolve(engine), [], {
     XDG_DATA_HOME: join(profile, "data"),
     XDG_CACHE_HOME: join(profile, "cache"),
     AW_ENGINE_PORT: String(port),
+    ...(durable ? { AW_ENGINE_WRITE_DIR: join(profile, "native") } : {}),
   },
   stdio: ["ignore", "ignore", "pipe"],
 });
@@ -105,6 +107,30 @@ try {
   const health = await fetchPath("/api/v1/health");
   assert.equal(health.status, 200);
   assert.equal((await health.json()).api_version, "v1");
+
+  if (durable) {
+    const bucket = "/api/v1/buckets/aw-engine.synthetic";
+    const post = (path, body) => fetchPath(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal((await post(bucket, { type: "currentwindow", client: "smoke", hostname: "!local" })).status, 200);
+    const events = Array.from({ length: 105 }, (_, index) => ({
+      timestamp: new Date(Date.UTC(2025, 0, 1, 0, index)).toISOString(),
+      duration: 10,
+      data: { app: "durable-smoke", title: `Durable synthetic event ${index}` },
+    }));
+    for (let offset = 0; offset < events.length; offset += 16) {
+      const batch = events.slice(offset, offset + 16);
+      const response = await post(`${bucket}/events`, { request_id: `smoke-${offset}`, events: batch });
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.durable, true);
+      assert.equal(result.receipt.event_ids.length, batch.length);
+    }
+    assert.equal((await (await fetchPath(`${bucket}/events/count`)).json()).count, 105);
+  }
 
   const patterns = JSON.parse(
     await readFile(
@@ -211,6 +237,8 @@ try {
   await page.getByRole("heading", { name: "Query Explorer" }).waitFor();
   const query = page.getByRole("textbox", { name: "Query DSL" });
   const execute = page.getByRole("button", { name: "Выполнить" });
+  await page.getByLabel("Начало (UTC)").fill("2025-01-01");
+  await page.getByLabel("Конец включительно (UTC)").fill("2025-01-01");
   const code = [
     'events = query_bucket("aw-engine.synthetic");',
     "RETURN = events;",
@@ -226,7 +254,7 @@ try {
     execute.click(),
   ]);
   assert.equal(info.status(), 200);
-  assert.equal((await info.json()).mode, "synthetic");
+  assert.equal((await info.json()).mode, durable ? "durable" : "synthetic");
   assert.equal(result.status(), 200);
   assert.equal(result.request().method(), "POST");
   assert.deepEqual(result.request().postDataJSON(), {
@@ -234,10 +262,15 @@ try {
     query: code,
   });
   const { results } = await result.json();
-  assert.deepEqual(results[0].map((event) => event.data.app).sort(), [
-    "synthetic-browser",
-    "synthetic-editor",
-  ]);
+  if (durable) {
+    assert.equal(results[0].length, 105);
+    assert.ok(results[0].every((event) => event.data.app === "durable-smoke"));
+  } else {
+    assert.deepEqual(results[0].map((event) => event.data.app).sort(), [
+      "synthetic-browser",
+      "synthetic-editor",
+    ]);
+  }
   const preview = page.locator("pre");
   await preview.waitFor();
   assert.deepEqual(JSON.parse(await preview.textContent()), results);
@@ -256,6 +289,21 @@ try {
   assert.equal(await preview.count(), 0);
   assert.deepEqual(pageErrors, []);
 
+  if (durable) {
+    for (const route of ["/timeline?date=2025-01-01", "/activity/@all/day/2025-01-01/view/summary"]) {
+      const cursorRequest = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/v1/buckets/aw-engine.synthetic/events" && url.searchParams.has("cursor");
+      });
+      assert.equal((await page.goto(origin + route)).status(), 200);
+      assert.equal((await cursorRequest).status(), 200);
+      await page.getByText("105 интервалов · UTC", { exact: true }).waitFor();
+      await page.getByText("Durable synthetic event 0", { exact: true }).first().waitFor();
+      assert.deepEqual(pageErrors, []);
+    }
+    console.log("Durable Activity/Timeline: 105 persisted synthetic events, both cursor pages, visible table and aggregates");
+  }
+
   for (const [extension, mime] of [
     [".js", /javascript/],
     [".css", /text\/css/],
@@ -272,7 +320,7 @@ try {
     await response.arrayBuffer();
   }
   console.log(
-    `Chromium ${browser.version()}: direct /query and reload, v1 synthetic events in UI, invalid DSL feedback`,
+    `Chromium ${browser.version()}: direct /query and reload, v1 ${durable ? "durable" : "synthetic"} events in UI, invalid DSL feedback`,
   );
 } catch (error) {
   if (page && !page.isClosed()) {
