@@ -34,8 +34,13 @@
   }
 
   async function submit(value: ThemePreference | null): Promise<void> {
-    if (busy || profile?.mode !== 'durable') return;
-    const operation = pending ?? { requestId: crypto.randomUUID(), value };
+    if (busy || profile?.mode !== 'durable' || !profile.profileId) return;
+    if (pending && pending.profileId !== profile.profileId) {
+      failure = true;
+      message = 'Профиль изменился. Вернитесь к исходному профилю или откажитесь от повтора.';
+      return;
+    }
+    const operation = pending ?? { requestId: crypto.randomUUID(), profileId: profile.profileId, value };
     pending = operation;
     busy = true;
     message = '';

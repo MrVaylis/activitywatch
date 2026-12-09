@@ -54,6 +54,7 @@ export interface ApiRequest {
   method: 'GET' | 'POST' | 'DELETE';
   path: string;
   body?: unknown;
+  profileId?: string;
   signal: AbortSignal;
 }
 

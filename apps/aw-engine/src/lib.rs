@@ -67,6 +67,7 @@ impl DataMode {
 pub struct AppState {
     datastore: Arc<Datastore>,
     mode: DataMode,
+    profile_id: Option<Arc<str>>,
     request_slots: Arc<Semaphore>,
     datastore_slots: Arc<Semaphore>,
     _profile_lock: Option<Arc<File>>,
@@ -85,6 +86,7 @@ impl AppState {
         Self {
             datastore: Arc::new(datastore),
             mode,
+            profile_id: None,
             request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
             datastore_slots: Arc::new(Semaphore::new(MAX_DATASTORE_TASKS)),
             _profile_lock: None,
@@ -202,8 +204,55 @@ pub fn open_durable_profile(path: PathBuf) -> io::Result<AppState> {
         ));
     }
     let mut state = AppState::with_mode(datastore, DataMode::Durable);
+    match load_profile_id(&state.datastore) {
+        Ok(id) => state.profile_id = Some(Arc::from(id)),
+        Err(error) => {
+            state.datastore.close();
+            return Err(error);
+        }
+    }
     state._profile_lock = Some(Arc::new(marker));
     Ok(state)
+}
+
+const PROFILE_ID_KEY: &str = "internal.native.profile_id";
+const PROFILE_ID_HEADER: &str = "x-aw-profile-id";
+
+fn valid_profile_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Идентификатор хранится в самом профиле и не зависит от пути или порта.
+/// Инициализация происходит под эксклюзивной блокировкой профиля.
+fn load_profile_id(datastore: &Datastore) -> io::Result<String> {
+    let id = match datastore.get_key_value(PROFILE_ID_KEY) {
+        Ok(id) => id,
+        Err(DatastoreError::NoSuchKey(_)) => {
+            let connection = rusqlite::Connection::open_in_memory().map_err(io::Error::other)?;
+            let id: String = connection
+                .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))
+                .map_err(io::Error::other)?;
+            datastore
+                .set_key_value_and_commit(PROFILE_ID_KEY, &id)
+                .map_err(|_| io::Error::other("Native profile identity could not be committed"))?;
+            id
+        }
+        Err(_) => {
+            return Err(io::Error::other(
+                "Native profile identity could not be read",
+            ))
+        }
+    };
+    if !valid_profile_id(&id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Native profile identity is invalid",
+        ));
+    }
+    Ok(id)
 }
 
 /// Создаёт изолированное хранилище только с фиксированными синтетическими данными.
@@ -348,12 +397,46 @@ pub fn router(state: AppState, port: u16) -> Router {
             get(get_event),
         )
         .route("/api/v1/query", post(query));
+    // Отдельные маршруты гарантируют, что старый engine, не проверяющий
+    // заголовок профиля, не примет отложенную мутацию нового клиента.
+    let app = app
+        .route("/api/v1/profile-bound/info", get(info))
+        .route(
+            "/api/v1/profile-bound/settings/{key}",
+            get(get_setting).post(set_setting).delete(delete_setting),
+        )
+        .route(
+            "/api/v1/profile-bound/settings/{key}/receipts/{request_id}",
+            get(get_setting_receipt),
+        )
+        .route(
+            "/api/v1/profile-bound/buckets/{bucket_id}",
+            get(get_bucket).post(create_bucket),
+        )
+        .route(
+            "/api/v1/profile-bound/buckets/{bucket_id}/events",
+            get(get_events)
+                .post(insert_events)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/profile-bound/buckets/{bucket_id}/heartbeat",
+            post(heartbeat).layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/profile-bound/buckets/{bucket_id}/receipts/{request_id}",
+            get(get_receipt),
+        );
     #[cfg(feature = "embedded-webui")]
     let app = app.fallback(webui::serve);
     #[cfg(not(feature = "embedded-webui"))]
     let app = app.fallback(not_found);
     app.method_not_allowed_fallback(method_not_allowed)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.profile_id.clone(),
+            profile_guard,
+        ))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state.request_slots),
             request_limits,
@@ -377,6 +460,7 @@ struct InfoResponse {
     mode: &'static str,
     server: Info,
     durable_writes: bool,
+    profile_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -697,6 +781,7 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
         api_version: API_VERSION,
         mode: state.mode.as_str(),
         durable_writes: state.mode == DataMode::Durable,
+        profile_id: state.profile_id.as_deref().map(str::to_owned),
         server: Info {
             hostname: if synthetic {
                 "aw-engine-synthetic".to_owned()
@@ -1341,6 +1426,31 @@ async fn host_origin_guard(
     next.run(request).await
 }
 
+async fn profile_guard(
+    State(profile_id): State<Option<Arc<str>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut headers = request.headers().get_all(PROFILE_ID_HEADER).iter();
+    if let Some(header) = headers.next() {
+        let id = header.to_str().ok();
+        if headers.next().is_some() || !id.is_some_and(valid_profile_id) {
+            return ApiError::bad_request().into_response();
+        }
+        if id != profile_id.as_deref() {
+            return ApiError::new(
+                StatusCode::CONFLICT,
+                "profile_mismatch",
+                "The selected native profile changed",
+            )
+            .into_response();
+        }
+    } else if request.uri().path().starts_with("/api/v1/profile-bound/") {
+        return ApiError::bad_request().into_response();
+    }
+    next.run(request).await
+}
+
 async fn request_limits(
     State(slots): State<Arc<Semaphore>>,
     request: Request,
@@ -1404,6 +1514,74 @@ mod tests {
             .await
             .expect("bounded response body");
         serde_json::from_slice(&bytes).expect("JSON response")
+    }
+
+    #[tokio::test]
+    async fn profile_identity_survives_restart_and_rejects_mismatched_mutations() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("native");
+        let state = open_durable_profile(path.clone()).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        let info =
+            response_json(send(&app, Method::GET, "/api/v1/info", "", TEST_HOST, None).await).await;
+        let id = info["profile_id"].as_str().unwrap().to_owned();
+        assert!(valid_profile_id(&id));
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+
+        let state = open_durable_profile(path).unwrap();
+        let other = open_durable_profile(directory.path().join("other")).unwrap();
+        assert_eq!(state.profile_id.as_deref(), Some(id.as_str()));
+        assert_ne!(other.profile_id.as_deref(), Some(id.as_str()));
+        let url = "/api/v1/profile-bound/settings/webui.appearance";
+        let request = || {
+            HttpRequest::builder()
+                .method(Method::POST)
+                .uri(url)
+                .header(HOST, TEST_HOST)
+                .header(CONTENT_TYPE, "application/json")
+                .header(PROFILE_ID_HEADER, &id)
+                .body(Body::from(
+                    r#"{"request_id":"profile-bound","value":"dark"}"#,
+                ))
+                .unwrap()
+        };
+        let other_app = router(other.clone(), TEST_PORT);
+        let mismatch = other_app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(mismatch.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(mismatch).await["error"]["code"],
+            "profile_mismatch"
+        );
+        assert_eq!(
+            send(
+                &other_app,
+                Method::GET,
+                "/api/v1/settings/webui.appearance",
+                "",
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&other_app, Method::GET, url, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let app = router(state.clone(), TEST_PORT);
+        assert_eq!(
+            app.clone().oneshot(request()).await.unwrap().status(),
+            StatusCode::OK
+        );
+        drop(app);
+        drop(other_app);
+        state.close().await.unwrap();
+        other.close().await.unwrap();
     }
 
     #[tokio::test]

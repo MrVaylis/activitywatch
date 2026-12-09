@@ -11,6 +11,7 @@ export class HttpApiTransport implements ApiTransport {
   async request<T>(request: ApiRequest): Promise<T> {
     const headers = new Headers();
     if (request.body !== undefined) headers.set('Content-Type', 'application/json');
+    if (request.profileId !== undefined) headers.set('X-AW-Profile-Id', request.profileId);
     if (this.bearerToken) headers.set('Authorization', `Bearer ${this.bearerToken}`);
 
     const response = await this.fetcher(`${this.baseUrl.replace(/\/$/, '')}${request.path}`, {
