@@ -11,19 +11,28 @@
 
 ## Root Rust workspace (G1)
 
-В отдельном Linux checkout при наличии Python 3.12+ и Rust 1.99.0 с `rustfmt` и `clippy` выполнить вручную следующие команды. Остановиться на ошибке; результаты Windows/macOS требуют соответствующей платформы и сохраняются отдельно. Эти команды не являются автоматическим CI.
+Сборки Rust запускать через `bash scripts/migration/build-trust-test.sh` с нужным рабочим пространством. Wrapper создаёт проверяемый snapshot исходников, сверяет gitlinks и чистоту сабмодулей, запускает контейнерный `tbuild` с ограничениями CPU/RAM и блокировкой параллельных сборок. По умолчанию состояние `tbuild` изолировано в `/var/lib/tbuild/activitywatch`, а Cargo cache — в `/var/lib/tbuild/activitywatch/cache/exec-rust-builder/activitywatch`. Общий `/var/lib/tbuild` других проектов не используется для хранения запусков ActivityWatch. Образ из `scripts/migration/rust-builder/Dockerfile` закрепляет Rust 1.99.0 и заранее устанавливает rustfmt и clippy. Установленный `tbuild` не поддерживает флаг `--cargo-cache`, поэтому wrapper явно задаёт постоянные `CARGO_HOME` и `CARGO_TARGET_DIR` через штатный cache mount.
+
+`cargo-cache.sh` использует общий target-dir для всех Cargo workspaces ActivityWatch, Rust toolchain и target triple. Cargo fingerprints разделяют несовместимые профили и feature sets, а единая блокировка runner не допускает параллельной записи в этот каталог. Общий `CARGO_HOME` повторно использует скачанные registry/git dependencies. Rust incremental compilation и debug symbols для dev/test/build scripts отключены. Cargo при этом повторно использует готовые артефакты и fingerprints, поэтому неизменившиеся зависимости не пересобираются. Для диагностики debug symbols можно включить через `AW_CARGO_DEBUG_INFO=1`. Release debug symbols также отключены.
+
+Размеры Cargo cache и сохранённых tbuild runs показываются командой `bash scripts/migration/build-trust-test.sh status`. Она ничего не удаляет. После каждого запуска wrapper автоматически выполняет `tbuild prune` внутри выделенного `TBUILD_ROOT` ActivityWatch. Очистка удаляет source snapshots и home-каталоги завершённых запусков старше семи дней, сохраняя логи, результаты и Cargo cache. Ту же очистку можно запустить вручную через `bash scripts/migration/build-trust-test.sh prune`. Не используй глобальный `tbuild clean --cache` на общем хосте, поскольку он затрагивает кэши других проектов.
+
+Wrapper не вызывает `cargo clean` и не удаляет Cargo target или registry cache автоматически. Уменьшение размера достигается отключением rustc incremental state и debug symbols, а повторные сборки используют общий fingerprint cache.
+
+Остановиться на ошибке; результаты Windows/macOS требуют соответствующей платформы и сохраняются отдельно. Эти команды не являются автоматическим CI.
 
 ```bash
-export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
+evidence="${AW_BUILD_EVIDENCE_ROOT:-$HOME/activitywatch-evidence/$(date -u +%Y%m%dT%H%M%SZ)}"
+mkdir -p "$evidence"
 python3 -X utf8 -B scripts/migration/check_dependency_sources.py --scope workspace
-cargo +1.99.0 fmt --all --check
-cargo +1.99.0 clippy --workspace --all-targets --locked --jobs 1 -- -D warnings
-cargo +1.99.0 test --workspace --locked --jobs 1 -- --test-threads=1
-cargo +1.99.0 run -p aw-contracts --locked --bin export-contracts -- --check crates/aw-contracts/schema.json
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 fmt --all --check
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 clippy --workspace --all-targets --locked --jobs 1 -- -D warnings
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 test --workspace --locked --jobs 1 -- --test-threads=1
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 run -p aw-contracts --locked --bin export-contracts -- --check crates/aw-contracts/schema.json
 python3 -X utf8 -B scripts/migration/generate_contract_types.py --check
 python3 -X utf8 -B scripts/migration/check_ui_case_inventory.py
 python3 -X utf8 -B -m unittest discover -s scripts/tests/migration_sources -v
-cargo +1.99.0 metadata --locked --format-version 1 > migration-cargo-metadata.json
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 metadata --locked --format-version 1 > "$evidence/migration-cargo-metadata.json"
 ```
 
 Сохранить metadata вне Git. Отдельно выполнить dependency/license/security audit и применимые packaging/ABI checks; прежние workflow jobs не засчитываются как новая проверка. Полный G1 и платформа не считаются PASS по одному Linux build.
@@ -50,23 +59,23 @@ bun run test:production
 Из корня того же изолированного checkout на `trust-test` после `bun run build:static`:
 
 ```bash
-export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
-cargo test -p aw-engine --locked --jobs 1 -- --test-threads=1
-cargo test -p aw-engine --features embedded-webui --locked --jobs 1 -- --test-threads=1
-cargo build -p aw-engine --features embedded-webui --locked --jobs 1
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 test -p aw-engine --locked --jobs 1 -- --test-threads=1
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 test -p aw-engine --features embedded-webui --locked --jobs 1 -- --test-threads=1
+bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 build -p aw-engine --features embedded-webui --locked --jobs 1
 ```
 
 Для браузерного smoke укажите абсолютный путь к Chromium на `trust-test` в
 `AW_CHROMIUM` и к `playwright-core/index.mjs` в `AW_PLAYWRIGHT`.
 Установите инструменты в отдельный каталог проверок. Использованные версии
-запишите в evidence. Пример для `playwright-core` 1.61.1 и стандартного каталога `target/`:
+запишите в evidence. Пример для `playwright-core` 1.61.1 и стандартного Cargo target-dir:
 
 ```bash
 npm install --prefix "$tools" --no-audit --no-fund playwright-core@1.61.1
 export AW_PLAYWRIGHT="$tools/node_modules/playwright-core/index.mjs"
+tools_target="${AW_TBUILD_ROOT:-/var/lib/tbuild/activitywatch}/cache/exec-rust-builder/activitywatch/targets/rust-1.99.0/x86_64-unknown-linux-gnu"
 timeout -k 10s 90s node scripts/tests/migration_webui/native_smoke.mjs \
-  target/debug/aw-engine "$evidence/query-explorer.png"
-sha256sum target/debug/aw-engine > "$evidence/native-artifacts.sha256"
+  "$tools_target/debug/aw-engine" "$evidence/query-explorer.png"
+sha256sum "$tools_target/debug/aw-engine" > "$evidence/native-artifacts.sha256"
 ```
 
 Smoke запускает бинарник из пустого временного каталога с изолированным HOME/XDG,
@@ -104,3 +113,38 @@ printf '%s\n%s\n' "$python_image" "$rust_image" > "$evidence/base-images.txt"
 - Подготовка пакетов и release metadata проводится отдельно от сборки. Проверить фактический состав, архитектуру, ABI, подписи, хеши и профильную изоляцию. Релиз, подпись, публикация или обновление не запускаются автоматически. Полноценная platform/release acceptance остаётся отдельной задачей.
 
 Проверка отсутствия workflows в индексе и рабочем дереве корня и рекурсивных сабмодулей: `python -X utf8 -B -m unittest discover -s scripts/tests/migration_sources -p test_no_github_actions.py -v`. Все сабмодули должны быть инициализированы. Решения P01–P09, agreed denominator, G0–G9 и RELEASE_NO_GO не меняются из-за отказа от Actions.
+## Постоянный Cargo cache на trust-test
+
+Для всех Rust-сборок используй `bash scripts/migration/build-trust-test.sh` из отдельного checkout с инициализированными рекурсивными сабмодулями. Скрипт проверяет закреплённые SHA сабмодулей, создаёт source snapshot без Git metadata и старых build outputs, синхронизирует его в постоянный `tbuild` workspace и запускает ограниченный `tbuild exec`. Стабильный путь snapshot позволяет `tbuild` повторно использовать тот же source workspace между запусками, поэтому каждый run не хранит отдельную копию исходников.
+
+```bash
+bash scripts/migration/build-trust-test.sh status
+bash scripts/migration/build-trust-test.sh prune
+bash scripts/migration/build-trust-test.sh root -- cargo fmt --all --check
+bash scripts/migration/build-trust-test.sh root -- cargo check --workspace --locked
+bash scripts/migration/build-trust-test.sh root -- cargo test --workspace --locked
+bash scripts/migration/build-trust-test.sh aw-server-rust -- cargo check --workspace --locked
+bash scripts/migration/build-trust-test.sh awatcher -- cargo check --locked
+bash scripts/migration/build-trust-test.sh aw-notify -- cargo check --locked
+bash scripts/migration/build-trust-test.sh aw-tauri -- cargo check --locked
+```
+
+Контейнер использует постоянный том `tbuild` по пути `/cache/activitywatch`. `CARGO_HOME` общий для проекта и расположен в `/cache/activitywatch/cargo-home`. Один `CARGO_TARGET_DIR` используется всеми Cargo workspaces. Его ключ включает версию Rust и target triple. Cargo сам разделяет fingerprints для разных workspace, feature sets и профилей. Переменные `AW_CARGO_ROOT_TARGET_DIR`, `AW_CARGO_SERVER_RUST_TARGET_DIR`, `AW_CARGO_AWATCHER_TARGET_DIR`, `AW_CARGO_NOTIFY_TARGET_DIR` и `AW_CARGO_TAURI_TARGET_DIR` указывают на этот общий каталог для совместимости со скриптами тестирования.
+
+По умолчанию используются Rust `1.99.0`, лимиты контейнера 2 CPU и 8 GiB RAM, `CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`, `RUST_TEST_THREADS=1`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` и `CARGO_PROFILE_*_BUILD_OVERRIDE_DEBUG=0`. `CARGO_INCREMENTAL=0` отключает дополнительные rustc incremental state-файлы, а отсутствие debug symbols уменьшает размер объектных файлов. Cargo повторно использует готовые артефакты и fingerprints из постоянного target-каталога.
+
+Изменить образ, лимиты или версию toolchain можно через `AW_TBUILD_IMAGE`, `AW_TBUILD_CPU`, `AW_TBUILD_RAM` и `AW_RUST_TOOLCHAIN`. Не задавай временные `CARGO_HOME` или `CARGO_TARGET_DIR` для обычных сборок. Не запускай `cargo clean` между итерациями. Команда `status` показывает занимаемое место по Cargo home, общему target-dir, сохранённым run results и постоянному source workspace.
+
+Для проверки native smoke используй `AW_CARGO_ROOT_TARGET_DIR` внутри команды, запущенной через wrapper, например `"$AW_CARGO_ROOT_TARGET_DIR/debug/aw-engine"`. Артефакты и evidence сохраняй отдельно от checkout, как указано выше.
+
+Если нужен временный build из изменённого checkout для локальной диагностики, допускается `AW_BUILD_ALLOW_DIRTY=1`. Такой запуск записывает hash source snapshot и не заменяет требование выполнять acceptance build из чистого checkout.
+
+## Query parity build cache
+
+Сборку сервера для query parity запускай через тот же wrapper, чтобы она использовала постоянный target `aw-server-rust`:
+
+```bash
+bash scripts/migration/build-trust-test.sh aw-server-rust -- cargo build --locked --release --bin aw-server
+```
+
+Сам query-parity harness сохраняет свой явно заданный `CARGO_TARGET_DIR` для изолированных тестовых запусков. При обычном запуске он использует `AW_CARGO_SERVER_RUST_TARGET_DIR`, переданный cache runner.

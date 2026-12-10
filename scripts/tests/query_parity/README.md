@@ -83,3 +83,12 @@ the keys whose removal breaks it again, which is only inferred until a
 case that still fails with every fix keeps only keys that have no fix yet, since
 any other causes are masked until then. `--write` refuses when the runs can't
 attribute a case, or when a result file is missing.
+## Сборка сервера с постоянным Cargo cache
+
+На `trust-test` собирай parity server через project wrapper из чистого checkout с инициализированными сабмодулями:
+
+```bash
+bash scripts/migration/build-trust-test.sh aw-server-rust -- cargo build --locked --release --bin aw-server
+```
+
+Runner выбирает `AW_CARGO_SERVER_RUST_TARGET_DIR`. Если тестовый harness явно задаёт `CARGO_TARGET_DIR` для изолированного запуска, это значение имеет приоритет и остаётся временным.
