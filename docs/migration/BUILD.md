@@ -21,11 +21,14 @@ cargo +1.99.0 clippy --workspace --all-targets --locked --jobs 1 -- -D warnings
 cargo +1.99.0 test --workspace --locked --jobs 1 -- --test-threads=1
 cargo +1.99.0 run -p aw-contracts --locked --bin export-contracts -- --check crates/aw-contracts/schema.json
 python3 -X utf8 -B scripts/migration/generate_contract_types.py --check
+python3 -X utf8 -B scripts/migration/check_ui_case_inventory.py
 python3 -X utf8 -B -m unittest discover -s scripts/tests/migration_sources -v
 cargo +1.99.0 metadata --locked --format-version 1 > migration-cargo-metadata.json
 ```
 
 Сохранить metadata вне Git. Отдельно выполнить dependency/license/security audit и применимые packaging/ABI checks; прежние workflow jobs не засчитываются как новая проверка. Полный G1 и платформа не считаются PASS по одному Linux build.
+
+Проверка UI inventory также выполняется офлайн до сборки. С флагом `--list-cases` она выдаёт JSON со всеми обязательными 209 парами requirement/case, fixture, ожидаемым результатом и SHA-256 исходной матрицы. `inventory_status=PASS` подтверждает только целостность каталога. Скрипт всегда возвращает `execution_status=NOT_RUN`; результаты фактической браузерной приёмки записываются отдельно в evidence. Вывод служит исходным перечнем для трассировки G6; развёрнутая матрица платформ, режимов и subcases утверждается и проверяется отдельно по Q0.
 
 ## WebUI SvelteKit 3 (M6)
 

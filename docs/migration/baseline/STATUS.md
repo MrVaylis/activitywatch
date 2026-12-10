@@ -346,3 +346,55 @@ Chromium smoke проверяет браузерную
 Notify scheduler/lease/telemetry, Sync v1/v2 folder protocol и дельты/удаления,
 native desktop supervisor/tray/packaging, Windows x64 и GUI acceptance.
 G0–G9 остаются OPEN, `RELEASE_NO_GO`.
+
+## Повторная офлайн-валидация 10.12.2026
+
+Исходный root HEAD `697040afa60a94bacd30eb43d876a2178ea38e9b`,
+`master` и `origin/master` совпали по `git ls-remote`. Рабочие деревья
+корня и рекурсивных сабмодулей были чистыми. Python 3.12.10, Windows.
+Личные профили не использовались.
+
+| Проверка | Результат |
+|---|---|
+| `python -X utf8 -B scripts/migration/check_source_inventory.py` | PASS, 18 исторических gitlinks |
+| `python -X utf8 -B scripts/migration/check_dependency_sources.py --scope workspace` | PASS, 0 findings, обязательные manifests/lock присутствуют |
+| `python -X utf8 -B scripts/migration/check_dependency_sources.py --scope legacy --report-only` | 0 findings, 9 Git dependency rows, 4 Git lock groups; это проверка pins, не полный security audit |
+| `python -X utf8 -B scripts/migration/generate_contract_types.py --check` | PASS |
+| `python -X utf8 -B -m unittest discover -s scripts/tests/migration_sources -v` | 22 PASS, включая 5 новых тестов inventory; отсутствуют GitHub Actions workflows |
+| `python -X utf8 -B -m pytest -p no:cacheprovider -q --tb=short scripts/tests/migration_api/test_offline.py scripts/tests/migration_api/test_container_baseline.py scripts/tests/query_parity/test_harness.py::test_record_report_ignores_skipped_calls` | 36 PASS |
+| `python -X utf8 -B -m pytest -p no:cacheprovider -q --tb=short scripts/tests/migration_baseline scripts/tests/migration_fixtures` | 19 PASS, 2 skipped |
+| `python -X utf8 -B scripts/migration/check_ui_case_inventory.py` | 209 из 209 уникальных пар, 24 объявленных fixtures, inventory PASS, E2E NOT_RUN |
+
+Для pytest установлен `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`. SHA-256 матрицы
+UI: `f11429e301465e6082690c9200b52be7ec6b733470f57feec3faf53d744136df`.
+Добавлена автоматическая проверка пропущенных, повторяющихся и несогласованных
+case/requirement IDs, ссылок на fixtures и полноты строк. Это часть M0.3/G6,
+а не подтверждение выполнения сценариев. Новые runtime-компоненты в этом
+срезе не изменялись.
+
+Ручная проверка `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 trust-test`
+завершилась exit 1 (`No ED25519 host key is known for trust-test`,
+`Host key verification failed`). Выделенный `known_hosts_trust_test`
+отсутствует; доверенный fingerprint в проверенных runbooks не найден.
+Сборка, компиляция и запуск актуального кандидата на trust-test BLOCKED.
+Chromium extension доступен, но browser E2E NOT_RUN: локальные `webui/build`
+и `target/debug/aw-engine.exe` датированы 01.12.2026, соответствие текущему
+SHA не подтверждено. Они не использовались как candidate artifacts.
+
+| Gate | Статус | Оставшееся обязательное evidence |
+|---|---|---|
+| G0 | OPEN | P09, утверждённые бюджеты/denominator, полный Q1–Q4 baseline и oracle |
+| G1 | OPEN | ADR-002, полный dependency/license/security audit и платформенная матрица |
+| G2 | OPEN | ADR-003, fault injection всех обязательных мутаций, WAL/backup/restore, single-writer и concurrency на целевом профиле |
+| G3 | OPEN | P01–P08 полный v1 HTTP/Query DSL oracle, ошибки/лимиты/повторы, security matrix |
+| G4 | OPEN | Native AFK/window/input aggregate, opt-in, OS sleep/session и delivery acceptance на синтетических данных |
+| G5 | OPEN | Supervisor, tray, single-instance, shutdown/autostart и process/CPU/RAM измерения |
+| G6 | OPEN | Исполнение и трассировка всех 209 UI cases, реальные Chromium screenshots/traces, accessibility, timezone и ресурсы |
+| G7 | OPEN | Notify scheduler/lease, Sync protocol/delta/delete, Desktop/WebView и optional feature/Research acceptance |
+| G8 | OPEN | Подписанный native-only Windows x64 package, hash/SBOM, clean install/uninstall/restore, security, 72h soak и independent review |
+| G9 | OPEN | Фактическая установка того же artifact hash, recovery preparedness и явная owner acceptance |
+
+Обязательные runtime-проверки остаются NOT_RUN/BLOCKED. Итог `RELEASE_NO_GO`.
+Для продолжения необходим проверенный SSH host key, после чего применяется
+ручная последовательность [BUILD.md](../BUILD.md). До live-приёмки обязательны
+точный кандидат G8 и согласованная матрица; 72h soak нельзя заменить коротким smoke.
