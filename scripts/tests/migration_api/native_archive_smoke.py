@@ -246,7 +246,10 @@ class Engine:
         start = time.monotonic()
         session = self.call("POST", "export", b"{}")
         self.item.update(snapshot_prepare_http_s=time.monotonic() - start,
+                         snapshot_us=session["snapshot_us"],
                          before_export=before, after_prepare=memory(self.proc.pid))
+        check(0 <= self.item["snapshot_us"] <= self.item["snapshot_prepare_http_s"] * 1e6,
+              "Время удержания снимка")
         manifest = session["manifest"].encode()
         check(session["research"] is False, "Нужен Standard")
         self.item["export_manifest_sha256"] = sha(manifest)

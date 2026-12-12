@@ -235,6 +235,8 @@ async fn export(
         let mut failure = None;
         let mut total = 0;
         let mut events = 0;
+        // Верхняя оценка времени снимка без открытия БД, очереди и передачи HTTP.
+        let snapshot = Instant::now();
         let result = aw_datastore::export_archive(
             &mut conn,
             state.profile_id.as_deref().ok_or_else(unavailable)?,
@@ -298,15 +300,16 @@ async fn export(
                 })
             },
         );
+        let snapshot_us = snapshot.elapsed().as_micros() as u64;
         result.map_err(|e| failure.unwrap_or_else(|| map_datastore_error(e)))?;
         drop(state);
-        Ok::<_, ApiError>(session)
+        let mut response = sessions.put(session)?;
+        response.0["snapshot_us"] = Value::from(snapshot_us);
+        Ok::<_, ApiError>(response)
     })
     .await
     .map_err(|_| ApiError::internal_error())??;
-    tokio::task::spawn_blocking(move || sessions.put(session))
-        .await
-        .map_err(|_| ApiError::internal_error())?
+    Ok(session)
 }
 
 async fn begin(

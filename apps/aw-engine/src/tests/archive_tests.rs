@@ -137,6 +137,7 @@ async fn bound_archive_retries_tamper_restart_and_csv_policy() {
         let response = call(&app, profile, Method::POST, "export", "{}").await;
         assert_eq!(response.status(), StatusCode::OK);
         let session = response_json(response).await;
+        assert!(session["snapshot_us"].is_u64());
         let key = session["id"].as_str().unwrap();
         let bytes = read_part(&app, profile, key).await;
         assert_eq!(bytes, read_part(&app, profile, key).await);
