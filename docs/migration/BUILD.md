@@ -59,11 +59,34 @@ python3 -X utf8 -B scripts/package/native-windows-release.py compare \
 
 ## Целевые Windows x64 испытания G4/G5
 
-В отдельном checkout на `trust-test` собрать штатный API-only `aw-engine` из корневого workspace и тестовый бинарник `aw-client-rust` с feature `agent` из standalone workspace. Использовать зафиксированные lock-файлы, pinned Windows toolchain и wrapper выше. Если legacy dev-зависимость `aw-server` (cdylib) блокирует линковку, фиксировать отказ и отдельно обозначать любые диагностические сборки с изменённым графом; они не заменяют полный standalone gate.
+В отдельном checkout на `trust-test` собрать штатный `aw-engine` из корневого workspace и тестовый бинарник `aw-client-rust` с feature `agent` из standalone workspace. Использовать зафиксированные lock-файлы, pinned Windows toolchain и wrapper выше. Для Windows GNU standalone test build использовать release-профиль: 12.12.2026 он прошёл с неизменёнными manifest и lock, включая legacy dev-зависимость `aw-server` (cdylib), при прежней ошибке MinGW в debug-профиле. Диагностические сборки с изменённым графом не заменяют штатную проверку.
+
+```bash
+export AW_SKIP_PRUNE=1 AW_TBUILD_CPU=2 AW_TBUILD_RAM=8g AW_TBUILD_JOBS=1
+export AW_TBUILD_TARGET=x86_64-pc-windows-gnu
+export AW_TBUILD_IMAGE="$PWD/scripts/migration/rust-builder/native-windows"
+bash scripts/migration/build-trust-test.sh aw-server-rust -- env \
+  CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+  cargo test --offline --locked --release -p aw-client-rust --features agent \
+  --no-run --target x86_64-pc-windows-gnu --jobs 1
+```
+
+Перенести точный test executable из Cargo target-dir по имени в build log и сверить SHA-256. Сборка `--no-run` сама по себе не подтверждает исполнение всех тестовых бинарников. Отдельно выполнить library suite и оба ignored-теста с синтетическими fixtures; сохранять exit codes, hashes и список запущенных тестов.
 
 После сверки SHA-256 поместить тестовый бинарник и соответствующий `aw-engine.exe` в отдельную папку Windows, вне действующей установки. Тест `agent_queue::tests::byte_quota_is_exact_and_rejects_overflow_without_losing_batches` использует два временных SQLite-хранилища и проверяет лимит 16 МиБ, включая граничные значения ±1 байт. Запускать с `--test-threads=1`.
 
 Отдельный ignored-тест `agent_runtime::windows::managed::tests::managed_engine_process_lifecycle_and_profile_isolation` запускается только с явным синтетическим fixture. Удалить из окружения процесса все `AW_*`, затем установить `AW_MANAGED_TEST_ROOT` в новый каталог, `AW_HOME` в его ещё не существующий дочерний `home`, `AW_PATHS_FILE` в его `paths.toml` с единственной секцией `[paths]`. Перед запуском тест проверяет, что все каталоги обоих профилей находятся внутри fixture. Передать `--ignored --exact` с указанным именем, `--test-threads=1 --nocapture`. Сохранить exit code, stdout/stderr и SHA-256 бинарников. Ограничить время исполнения и проверить отсутствие созданных тестом процессов после выхода. Проверяются занятый порт, отмена запуска, завершение через private stdin, повторная доставка с тем же receipt, переключение профилей и ограничение автоматических рестартов. Не включать реальные сборщики или автозапуск. Успех этих проверок не закрывает интерактивную приёмку tray и платформенные сценарии G4/G5.
+
+Для Standard release-кандидата с embedded WebUI использовать отдельный CLI smoke. На Windows указать реальные пути к артефактам, точную ревизию их сборки и новый каталог evidence:
+
+```powershell
+python -X utf8 -B 'scripts/tests/migration_api/native_agent_cli_smoke.py' `
+  --agent "$native/aw-agent.exe" --engine "$native/aw-engine.exe" `
+  --build-evidence "$native/native-build-evidence.json" `
+  --source-sha $revision --output "$evidence/cli-smoke" --confirm-synthetic
+```
+
+Smoke проверяет schema 4, SHA-256 обоих бинарников, embedded WebUI build ID, help, capabilities, положительные и отрицательные проверки конфигурации, чтение identity двух независимых Engine и их штатное завершение через private stdin. До запуска Engine проверяются все разрешённые пути внутри нового fixture. Для результата PASS нужны 21 успешный CLI case, пустые buckets, разные identity и подтверждённое завершение обоих процессов. Этот сценарий не запускает Agent в интерактивном режиме, сборщики и автозапуск. Не засчитывать его в качестве проверки двухпроцессного Agent/Engine runtime, tray, OS lock/sleep/resume или Q1/Q3.
 
 ## WebUI SvelteKit 3 (M6)
 

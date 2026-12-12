@@ -166,7 +166,7 @@ flowchart TD
 | M1 | IN_PROGRESS | root workspace, `aw-config`, contracts и ручная матрица проверок частично реализованы; G1 OPEN |
 | M2 | IN_PROGRESS | обе legacy SQLite-схемы через явный путь, повтор по закреплённому источнику, транзакционный rollback, сохранение кратности событий и порядка совпадающих Peewee-интервалов. Full profile, ID mapping, SQLCipher и query parity открыты |
 | M3 | IN_PROGRESS | отдельный read-only `/api/v1` slice, отказ при SQLite sidecars и неподдерживаемом encryption; target semantic parity, явная карта legacy scope и durable writes впереди |
-| M4–M5 | PARTIAL | Linux `awatcher --features bundle` собран и проверен в историческом CI на прежних pins. Актуальные pins требуют ручной проверки на trust-test; native collectors, CLI, tray и runtime ещё требуют интеграции |
+| M4–M5 | PARTIAL | Windows x64 Standard native build, штатный standalone release library suite (71/71) и CLI smoke (21/21) подтверждены на root `4a24a08` и `aw-server-rust` `ffab82a`. Интерактивные collectors/tray, OS transitions, autostart и Q1/Q3 остаются открытыми. [Evidence](baseline/STATUS.md#повторная-windows-x64-проверка-g4g5-12122026) |
 | M6 | IN_PROGRESS | fixture-backed activity, timeline, search, buckets, reports и trends, UTC ranges, AFK и export. 35/35 historical unit tests на `071f6db`; Query Explorer v1 slice в разработке. Полный UI, DST и runtime E2E открыты |
 | M7 | PARTIAL | Tauri ожидает готовность единственного writer. Windows harness Tauri и notify tests прошли после обновления pin. Sync, desktop/notification runtime и платформенная матрица открыты |
 | M8–M9 | PLANNED | release candidate, нагрузка, rollback и live acceptance |
@@ -188,7 +188,8 @@ flowchart TD
 | M2.1–M2.6 | PARTIAL: существующие Rust crates, synthetic migration slices, read-only snapshot; durable writes, ID, SQLCipher и recovery открыты | [STATUS](baseline/STATUS.md), [PROFILE](baseline/PROFILE.md); P09 |
 | M3.1–M3.2, M3.4 | PARTIAL. Восемь read-only v1 endpoints и bounded query. Chromium подтвердил same-origin Query Explorer на synthetic v1. Контракт диапазонов events и прочие API cases открыты | `apps/aw-engine`, [STATUS](baseline/STATUS.md) |
 | M3.3, M3.5–M3.6 | PARTIAL. Axum раздаёт встроенный WebUI. HTTP smoke прошёл на 37 маршрутах. Custom pages, target client/lifecycle и прочие адаптеры требуют реализации или integration evidence | [BUILD](BUILD.md), [PARITY-MATRIX](PARITY-MATRIX.md) |
-| M4.1–M4.6, M5.1–M5.5 | PARTIAL/PLANNED: исторический awatcher и lifecycle компоненты; Windows native acceptance и двухпроцессная модель открыты | [STATUS](baseline/STATUS.md), [COMPATIBILITY](COMPATIBILITY.md) |
+| M4.1–M4.5, M5.1–M5.4 | PARTIAL/TESTED: synthetic library tests, durable round-trip, managed Engine lifecycle, CLI конфигурация и identity. Открыты platform smoke, golden parity, tray/autostart, W-config/W-module и полный runtime lifecycle | [G4/G5 evidence](baseline/STATUS.md#повторная-windows-x64-проверка-g4g5-12122026), [COMPATIBILITY](COMPATIBILITY.md) |
+| M4.6, M5.5 | NOT_RUN: сравнительные замеры polling/wakeups, CPU/RAM и оптимизаций по Q1/Q3 для Agent/Engine | [QUALITY-GATES](QUALITY-GATES.md) |
 | M6.1–M6.3 | PARTIAL/TESTED. Fixture UI, TTL/LRU, abort/latest-wins и reset. Прошли 43 unit tests, обе сборки и native Query Explorer E2E. Переход экранов активности на v1 открыт | [STATUS](baseline/STATUS.md) |
 | M6.4 | PARTIAL/BLOCKED: benchmark artifacts проверены; Chromium Extension предыдущего прогона недоступен; CPU/RAM/VRAM изолированного WebUI и Q3 не подтверждены | [STATUS](baseline/STATUS.md), [QUALITY-GATES](QUALITY-GATES.md) |
 | M6.5–M6.6 | PARTIAL: fixture export, settings, 28 HTTP smoke routes; UI mutations, round-trip, browser/WebView/security/a11y требуют проверок | [STATUS](baseline/STATUS.md) |

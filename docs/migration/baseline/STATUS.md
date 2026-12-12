@@ -398,3 +398,49 @@ SHA не подтверждено. Они не использовались ка
 Для продолжения необходим проверенный SSH host key, после чего применяется
 ручная последовательность [BUILD.md](../BUILD.md). До live-приёмки обязательны
 точный кандидат G8 и согласованная матрица; 72h soak нельзя заменить коротким smoke.
+
+## Повторная Windows x64 проверка G4/G5 12.12.2026
+
+Проверяемая ревизия root `4a24a089bb332d2ef8a449c8e37a580fc6aea038`,
+`aw-server-rust` `ffab82a9ed58ce06229bdb588e0eaa79b01f1c28`.
+Сборки вручную на `trust-test`, Rust 1.99.0, Windows GNU x64, 2 CPU,
+8 GiB, 1 Cargo job, без изменения manifest/lock для standalone release.
+Артефакты проверены по SHA-256 при переносе на Windows. Standard 0.1.0
+с embedded WebUI собран с exit 0. Source snapshot SHA-256
+`0909cf020850ed21a08df4414389ba57d0655476278b639aca49917d17d7cf10`.
+
+| Проверка | Результат и граница доказательства |
+|---|---|
+| Standalone `cargo test --locked --release -p aw-client-rust --features agent --no-run` | PASS, exit 0; legacy cdylib присутствует; debug-ошибка MinGW не воспроизвелась в release; остальные integration executables этим не считаются исполненными |
+| Windows library tests | 69 PASS, 2 ignored; оба ignored запущены отдельно, итог 71 PASS |
+| Native durable round-trip | PASS: сохранность, ACK/replay и идентичность профиля в synthetic fixture |
+| Managed Engine lifecycle | PASS: отмена, конфликт порта, остановка, смена профиля и два ограниченных restart; наблюдение readiness 412 мс не является Q1 benchmark |
+| Native Agent CLI smoke | 21 PASS, включая отказ при недопустимой конфигурации, сверку manifest, embedded WebUI, разные identity и graceful shutdown двух синтетических Engine; интерактивный Agent не запущен |
+| Migration source tests | 72 PASS (69 предыдущих и три новые проверки preflight CLI smoke); офлайн, runtime acceptance не подтверждают |
+
+SHA-256 проверенных исполняемых файлов:
+
+- `aw-agent.exe`: `403bda66db51527876fb2a8af15ce9ff74a4241708b8bad735537754f0634bf2`.
+- `aw-engine.exe`: `939f23ec8eecf6207455626dc50b24ca45794e63d26187b71f05e0a342a84bef`.
+- `aw_client_rust-cab0ebcc93343147.exe`: `b7c8ac682190c314b0f7d2077dea39998cded723061ec47c1fc7ea9df6c558e5`.
+- `native-build-evidence.json`: `b685d8b600578e5f45e9a8cd198c46b85f51eb9eb0d456b6454e49c28287a7b1`.
+
+Локальный пакет evidence `20261212-4a24a08-g4g5-native-cli` содержит исходные
+журналы сборок, native manifest, `cli-smoke-final/result.json`,
+`standalone-tests/result.json`, inventory и stdout/stderr. Не коммитить
+исполняемые файлы, локальные профили или персональные пути в Git. Команды
+воспроизведения приведены в [BUILD.md](../BUILD.md#целевые-windows-x64-испытания-g4g5).
+
+| Остаток | Статус |
+|---|---|
+| G4: полный golden replay AFK/window/aggregate, permission denied, добровольный platform smoke, lock/sleep/resume и OS session transitions | PARTIAL; фактическая интерактивная проверка NOT_RUN |
+| G5: фактический Agent + Engine runtime, tray, autostart, W-config/W-module, CLI lifecycle и остановка из tray | PARTIAL; тестовый supervisor и CLI-проверка не подтверждают полный runtime |
+| G4/G5: Q1/Q3, wakeups, измерения latency/CPU/RAM на согласованных workloads | NOT_RUN |
+| Изолированный Windows login/desktop для platform smoke | NOT_RUN; доступность отдельной среды не подтверждена |
+
+G4 и G5 сохраняют PARTIAL. Чекбоксы полного acceptance M4/M5 и обязательные
+строки общей verification matrix остаются открытыми до получения полного
+evidence. Итог для выпуска `RELEASE_NO_GO`. Реальные профили, сбор,
+автозапуск, глобальные lock/ACL и действующая пользовательская сессия
+не изменялись. Новая проверка относится к указанной ревизии бинарников,
+а не к последующим коммитам harness или документации.
