@@ -232,9 +232,57 @@ def cargo_components(path: Path) -> list[dict]:
     return components
 
 
+# В tarball oxide присутствуют вложенные зависимости других версий, чем
+# перечисленные Bun в lockfile. Учитываем обе группы с разным происхождением.
+OXIDE = "@tailwindcss/oxide-wasm32-wasi"
+BUNDLED = {
+    "@napi-rs/wasm-runtime": ("1.2.2", "MIT", "b8a7e8c0b83ec738c7fe87fcdd9154a2983516ed6a1c8201cb02b0aabd9fcba9"),
+    "@tybys/wasm-util": ("0.10.3", "MIT", "3ec0628f72360431325dc5b8c0bb4f0825b7de91dc3d1c0d8b733924b11b1541"),
+    "tslib": ("2.8.1", "0BSD", "f414f8f906210261e010c6393a42d144efa6b1e303e89aa8a340b27a3f20cc1a"),
+}
+
+
+def bundled_digest(directory: Path) -> str:
+    rows = []
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("Unexpected bundled link")
+        if not path.is_dir():
+            rows.append([path.relative_to(directory).as_posix(), source_file_sha256(path)])
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def verify_bundled(webui: Path) -> None:
+    entry = bun_lock(webui / "bun.lock")["packages"].get(OXIDE)
+    if entry is None:
+        return
+    directory = webui / "node_modules" / OXIDE
+    manifest = json.loads((directory / "package.json").read_bytes())
+    if (entry[0] != OXIDE + "@4.3.5" or manifest["name"] != OXIDE or manifest["version"] != "4.3.5"):
+        raise ValueError("Unreviewed bundled package")
+    for name, (version, license_id, digest) in BUNDLED.items():
+        package = directory / "node_modules" / name
+        data = json.loads((package / "package.json").read_bytes())
+        if (data["name"] != name or data["version"] != version or data["license"] != license_id
+                or bundled_digest(package) != digest):
+            raise ValueError(f"Bundled package mismatch: {name}")
+
+
 def npm_components(path: Path) -> list[dict]:
     components = []
-    for key, entry in sorted(bun_lock(path)["packages"].items()):
+    packages = bun_lock(path)["packages"]
+    if OXIDE in packages:
+        if packages[OXIDE][0] != OXIDE + "@4.3.5":
+            raise ValueError("Unreviewed bundled package version")
+        for name, (version, license_id, digest) in BUNDLED.items():
+            components.append({
+                "type": "library", "name": name, "version": version,
+                "purl": f"pkg:npm/{quote(name, safe='/')}@{version}",
+                "licenses": [{"license": {"id": license_id}}],
+                "properties": [{"name": "aw:bundledIn", "value": packages[OXIDE][0]},
+                               {"name": "aw:treeSha256", "value": digest}],
+            })
+    for key, entry in sorted(packages.items()):
         if not isinstance(entry, list) or not entry or not isinstance(entry[0], str):
             raise ValueError(f"Unexpected Bun lock entry: {key}")
         name, separator, version = entry[0].rpartition("@")
@@ -324,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         webui = webui_version_evidence(args.root, args.version, args.revision, args.snapshot,
                                        args.expected_webui_manifest_sha256)
         imports = pe_inventory(args.binaries)
+        verify_bundled(args.root / "webui")
         sbom = make_sbom(args.root, args.version, imports)
         if source_provenance(args.root, args.revision, args.snapshot) != {
                 key: value for key, value in provenance.items() if key != "toolchain"}:

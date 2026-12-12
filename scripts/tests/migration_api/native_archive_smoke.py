@@ -3,7 +3,7 @@
 import argparse
 import calendar
 import hashlib
-import http.client
+from http.client import HTTPConnection
 import json
 import os
 import re
@@ -181,7 +181,7 @@ class Engine:
             route = PREFIX + path
         if route.startswith("/api/v1/profile-bound/"):
             headers["X-AW-Profile-Id"] = self.profile if not wrong else format(int(self.profile, 16) ^ 1, "032x")
-        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=130)) as http:
+        with closing(HTTPConnection("127.0.0.1", self.port, timeout=130)) as http:
             http.request(method, route, body, headers)
             if lose:
                 # Контрольная точка инъекции сбоя. Клиенту ответ не передаём.

@@ -49,7 +49,9 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CARGO_BUILD_TARGET="$target"
 export CARGO_INCREMENTAL=0
 export CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-Wl,--no-insert-timestamp"
+# GNU ld меняет порядок записей COFF и строк между чистыми сборками.
+# Исключаем отладочные символы на этапе линковки до хеширования и подписи.
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C strip=symbols -C link-arg=-Wl,--no-insert-timestamp"
 
 # Свидетельство повторного использования registry cache хранится в логе.
 # Проверяем один реальный архив из Cargo.lock до первого cargo metadata и после сборки.
@@ -85,6 +87,7 @@ graph_before="$(resolve_native_graph)"
 cd "$root/webui"
 [[ ! -e build && ! -e build-bun ]] || { echo 'Unexpected pre-existing WebUI build' >&2; exit 2; }
 bun install --frozen-lockfile
+python3 -X utf8 -B -c 'from pathlib import Path; import runpy; runpy.run_path("../scripts/migration/native-windows-evidence.py")["verify_bundled"](Path.cwd())'
 bun run build:static
 ui_manifest_sha256="$(sha256sum "$root/webui/build/_app/version.json")"
 ui_manifest_sha256="${ui_manifest_sha256%% *}"

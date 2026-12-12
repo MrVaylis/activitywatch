@@ -259,7 +259,30 @@ class NativeWindowsReleaseTests(unittest.TestCase):
         native = (ROOT / "scripts/migration/build-native-windows.sh").read_text(encoding="utf-8")
         self.assertIn("CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never", native)
         self.assertIn("--no-insert-timestamp", native)
+        self.assertIn("strip=symbols", native)
         self.assertNotIn("cargo clean", native)
+
+    def test_bundled_content_must_match_the_reviewed_inventory(self):
+        components = EVIDENCE["npm_components"](ROOT / "webui/bun.lock")
+        for name, (version, license_id, digest) in EVIDENCE["BUNDLED"].items():
+            row, = [c for c in components if c["name"] == name and c["version"] == version]
+            self.assertEqual(row["licenses"][0]["license"]["id"], license_id)
+            self.assertIn({"name": "aw:treeSha256", "value": digest}, row["properties"])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            oxide = EVIDENCE["OXIDE"]
+            (root / "bun.lock").write_text(json.dumps({"packages": {oxide: [oxide + "@4.3.5"]}}))
+            parent = root / "node_modules" / oxide
+            package = parent / "node_modules" / "tslib"
+            package.mkdir(parents=True)
+            (parent / "package.json").write_text(json.dumps({"name": oxide, "version": "4.3.5"}))
+            (package / "package.json").write_text(json.dumps({"name":"tslib","version":"2.8.1","license":"0BSD"}))
+            pins = {"tslib": ("2.8.1", "0BSD", EVIDENCE["bundled_digest"](package))}
+            with mock.patch.dict(EVIDENCE["verify_bundled"].__globals__, {"BUNDLED": pins}):
+                EVIDENCE["verify_bundled"](root)
+                (package / "unexpected.js").write_text("changed")
+                with self.assertRaisesRegex(ValueError, "Bundled package mismatch"):
+                    EVIDENCE["verify_bundled"](root)
 
     def test_rust_archive_mismatch_without_installing(self):
         helper = runpy.run_path(str(ROOT / EVIDENCE["BUILDER"] / "install.py"))
