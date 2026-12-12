@@ -97,54 +97,6 @@ export CARGO_PROFILE_RELEASE_INCREMENTAL=false
 mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR" "$cache_root/manifests"
 
 command_name="${1##*/}"
-profile_retention_days="${AW_CARGO_PROFILE_RETENTION_DAYS:-30}"
-[[ "$profile_retention_days" =~ ^[0-9]+$ ]] && ((profile_retention_days <= 3650)) || die "AW_CARGO_PROFILE_RETENTION_DAYS должен быть целым числом от 0 до 3650"
-
-build_profile=""
-if [[ "$command_name" == cargo ]]; then
-    cargo_args=("$@")
-    if [[ "${cargo_args[0]:-}" == +* ]]; then
-        cargo_args=("${cargo_args[@]:1}")
-    fi
-
-    cargo_subcommand="${cargo_args[0]:-}"
-    case "$cargo_subcommand" in
-        build|check|clippy|test|run|bench|doc|rustc|install)
-            build_profile=dev
-            for ((index = 1; index < ${#cargo_args[@]}; index++)); do
-                case "${cargo_args[$index]}" in
-                    --release) build_profile=release ;;
-                    --profile)
-                        ((index + 1 < ${#cargo_args[@]})) || die "после --profile требуется имя профиля"
-                        build_profile="${cargo_args[$((index + 1))]}"
-                        ((index += 1))
-                        ;;
-                    --profile=*) build_profile="${cargo_args[$index]#--profile=}" ;;
-                esac
-            done
-            [[ "$build_profile" =~ ^[A-Za-z0-9._-]+$ ]] || die "некорректное имя Cargo profile"
-            ;;
-    esac
-fi
-
-profile_usage_root="$cache_root/profile-usage"
-if [[ -n "$build_profile" ]]; then
-    mkdir -p "$profile_usage_root"
-    now_epoch="$(date +%s)"
-    retention_seconds=$((profile_retention_days * 86400))
-    for marker in "$profile_usage_root"/*; do
-        [[ -f "$marker" ]] || continue
-        stale_profile="${marker##*/}"
-        [[ "$stale_profile" =~ ^[A-Za-z0-9._-]+$ ]] || continue
-        [[ "$stale_profile" != "$build_profile" ]] || continue
-        marker_epoch="$(stat -c %Y "$marker")"
-        if ((now_epoch - marker_epoch > retention_seconds)); then
-            printf 'Удаление неиспользуемого Cargo profile %s (не использовался %s дней)\n' "$stale_profile" "$profile_retention_days"
-            cargo clean --profile "$stale_profile" --manifest-path "$workspace_dir/Cargo.toml"
-            rm -f -- "$marker"
-        fi
-    done
-fi
 manifest_file="$cache_root/manifests/$workspace_key.txt"
 manifest_temp="$manifest_file.tmp.$$"
 {
@@ -185,9 +137,5 @@ set +e
 "$@"
 command_status=$?
 set -e
-
-if [[ -n "$build_profile" ]]; then
-    touch "$profile_usage_root/$build_profile"
-fi
 
 exit "$command_status"
