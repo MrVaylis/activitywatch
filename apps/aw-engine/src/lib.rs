@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aw_datastore::{
@@ -16,7 +16,7 @@ use aw_query::QueryError;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query as QueryParams, Request, State};
-use axum::http::header::{CONTENT_TYPE, HOST, ORIGIN};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN, WWW_AUTHENTICATE};
 use axum::http::uri::{Authority, Uri};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -29,8 +29,15 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
+mod m6;
+mod research_export;
+mod sync_replica;
+mod v1_mutations;
 #[cfg(feature = "embedded-webui")]
 mod webui;
+use v1_mutations::*;
+mod profile_backup;
+pub use profile_backup::{backup_native_profile, restore_native_profile};
 
 const API_VERSION: &str = "v1";
 const DATA_MODE: &str = "synthetic";
@@ -45,6 +52,22 @@ const QUERY_BUDGET: Duration = Duration::from_millis(250);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_DATASTORE_TASKS: usize = 4;
+const PROFILE_MARKER: &str = "aw-engine-v1.profile";
+const PROFILE_MARKER_CONTENT: &[u8] = b"aw-engine durable profile v1\n";
+const PROFILE_DATABASE: &str = "engine.sqlite3";
+
+/// Версия продукта, общая для CLI и HTTP info. При разработке без
+/// релизных метаданных используется версия пакета Cargo.
+pub fn product_version() -> &'static str {
+    option_env!("AW_VERSION")
+        .map(|version| version.strip_prefix('v').unwrap_or(version))
+        .filter(|version| !version.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+pub fn research_edition() -> bool {
+    product_version().ends_with("-research")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataMode {
@@ -71,6 +94,7 @@ pub struct AppState {
     request_slots: Arc<Semaphore>,
     datastore_slots: Arc<Semaphore>,
     _profile_lock: Option<Arc<File>>,
+    diagnostics: Arc<Mutex<VecDeque<DiagnosticEntry>>>,
 }
 
 impl AppState {
@@ -90,21 +114,26 @@ impl AppState {
             request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
             datastore_slots: Arc::new(Semaphore::new(MAX_DATASTORE_TASKS)),
             _profile_lock: None,
+            diagnostics: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
     pub async fn close(&self) -> Result<(), tokio::task::JoinError> {
-        let datastore = Arc::clone(&self.datastore);
-        tokio::task::spawn_blocking(move || datastore.close()).await
+        let active = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let state = active;
+            state.datastore.close();
+        })
+        .await
     }
 }
 
 /// Открывает только отдельный управляемый каталог native v1. Путь к legacy
 /// SQLite и произвольная существующая БД никогда не выбираются автоматически.
 pub fn open_durable_profile(path: PathBuf) -> io::Result<AppState> {
-    const MARKER: &str = "aw-engine-v1.profile";
-    const CONTENT: &[u8] = b"aw-engine durable profile v1\n";
-    const DB: &str = "engine.sqlite3";
+    const MARKER: &str = PROFILE_MARKER;
+    const CONTENT: &[u8] = PROFILE_MARKER_CONTENT;
+    const DB: &str = PROFILE_DATABASE;
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -217,6 +246,9 @@ pub fn open_durable_profile(path: PathBuf) -> io::Result<AppState> {
 
 const PROFILE_ID_KEY: &str = "internal.native.profile_id";
 const PROFILE_ID_HEADER: &str = "x-aw-profile-id";
+const PRODUCT_VERSION_HEADER: &str = "x-aw-product-version";
+const PROFILE_BOUND_PREFIX: &str = "/api/v1/profile-bound";
+const VERSION_BOUND_PREFIX: &str = "/api/v1/version-bound";
 
 fn valid_profile_id(id: &str) -> bool {
     id.len() == 32
@@ -358,85 +390,21 @@ pub fn open_read_only_datastore(path: String) -> io::Result<Datastore> {
 
 /// Router v1 обслуживает встроенный WebUI при сборке с `embedded-webui`.
 pub fn router(state: AppState, port: u16) -> Router {
+    router_with_api_key(state, port, None)
+}
+
+/// Optional bearer authentication for local API clients; no key is logged.
+pub fn router_with_api_key(state: AppState, port: u16, api_key: Option<&str>) -> Router {
     let app = Router::new()
         .route("/api/v1/health", get(health))
-        .route("/api/v1/info", get(info))
-        .route(
-            "/api/v1/settings/{key}",
-            get(get_setting).post(set_setting).delete(delete_setting),
-        )
-        .route(
-            "/api/v1/settings/{key}/receipts/{request_id}",
-            get(get_setting_receipt),
-        )
-        .route("/api/v1/buckets", get(list_buckets))
-        .route(
-            "/api/v1/buckets/{bucket_id}",
-            get(get_bucket).post(create_bucket),
-        )
-        .route(
-            "/api/v1/buckets/{bucket_id}/events",
-            get(get_events)
-                .post(insert_events)
-                .layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
-        )
-        .route(
-            "/api/v1/buckets/{bucket_id}/heartbeat",
-            post(heartbeat).layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
-        )
-        .route(
-            "/api/v1/buckets/{bucket_id}/receipts/{request_id}",
-            get(get_receipt),
-        )
-        .route(
-            "/api/v1/buckets/{bucket_id}/events/count",
-            get(get_event_count),
-        )
-        .route(
-            "/api/v1/buckets/{bucket_id}/events/{event_id}",
-            get(get_event),
-        )
-        .route("/api/v1/query", post(query));
+        .merge(common_api_routes("/api/v1"));
     // Отдельные маршруты гарантируют, что старый engine, не проверяющий
     // заголовок профиля, не примет отложенную мутацию нового клиента.
     let app = app
-        .route("/api/v1/profile-bound/info", get(info))
-        .route("/api/v1/profile-bound/buckets", get(list_buckets))
-        .route("/api/v1/profile-bound/query", post(query))
-        .route(
-            "/api/v1/profile-bound/settings/{key}",
-            get(get_setting).post(set_setting).delete(delete_setting),
-        )
-        .route(
-            "/api/v1/profile-bound/settings/{key}/receipts/{request_id}",
-            get(get_setting_receipt),
-        )
-        .route(
-            "/api/v1/profile-bound/buckets/{bucket_id}",
-            get(get_bucket).post(create_bucket),
-        )
-        .route(
-            "/api/v1/profile-bound/buckets/{bucket_id}/events",
-            get(get_events)
-                .post(insert_events)
-                .layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
-        )
-        .route(
-            "/api/v1/profile-bound/buckets/{bucket_id}/heartbeat",
-            post(heartbeat).layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
-        )
-        .route(
-            "/api/v1/profile-bound/buckets/{bucket_id}/events/count",
-            get(get_event_count),
-        )
-        .route(
-            "/api/v1/profile-bound/buckets/{bucket_id}/events/{event_id}",
-            get(get_event),
-        )
-        .route(
-            "/api/v1/profile-bound/buckets/{bucket_id}/receipts/{request_id}",
-            get(get_receipt),
-        );
+        .merge(bound_api_routes(PROFILE_BOUND_PREFIX))
+        // A pre-version-pin Engine knows no version-bound route and cannot
+        // execute a delayed desktop mutation on this distinct namespace.
+        .merge(bound_api_routes(VERSION_BOUND_PREFIX));
     #[cfg(feature = "embedded-webui")]
     let app = app.fallback(webui::serve);
     #[cfg(not(feature = "embedded-webui"))]
@@ -444,18 +412,98 @@ pub fn router(state: AppState, port: u16) -> Router {
     app.method_not_allowed_fallback(method_not_allowed)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
-            state.profile_id.clone(),
-            profile_guard,
-        ))
-        .layer(middleware::from_fn_with_state(
             Arc::clone(&state.request_slots),
             request_limits,
         ))
         .layer(middleware::from_fn_with_state(
-            SecurityPolicy { port },
+            state.profile_id.clone(),
+            profile_guard,
+        ))
+        .layer(middleware::from_fn_with_state(
+            SecurityPolicy {
+                port,
+                api_key_digest: api_key.map(|key| Sha256::digest(key.as_bytes()).into()),
+            },
             host_origin_guard,
         ))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state.diagnostics),
+            record_diagnostic,
+        ))
         .with_state(state)
+}
+
+fn bound_api_routes(prefix: &str) -> Router<AppState> {
+    let routes = common_api_routes(prefix).merge(m6::m6_routes(prefix));
+    if research_edition() {
+        // Публикация реплики пишет снимок в обход проверки отдельных событий.
+        routes.route(
+            &format!("{prefix}/sync/publish"),
+            post(|| async {
+                ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "research_sync_disabled",
+                    "Research Edition does not accept sync replicas",
+                )
+            }),
+        )
+    } else {
+        routes.merge(sync_replica::routes(prefix))
+    }
+}
+
+fn common_api_routes(prefix: &str) -> Router<AppState> {
+    Router::new()
+        .route(&format!("{prefix}/info"), get(info))
+        .route(&format!("{prefix}/buckets"), get(list_buckets))
+        .route(&format!("{prefix}/query"), post(query))
+        .route(
+            &format!("{prefix}/settings"),
+            get(get_settings).post(missing_setting_key),
+        )
+        .route(
+            &format!("{prefix}/settings/{{key}}"),
+            get(get_setting).post(set_setting).delete(delete_setting),
+        )
+        .route(
+            &format!("{prefix}/settings/{{key}}/receipts/{{request_id}}"),
+            get(get_setting_receipt),
+        )
+        .route(
+            &format!("{prefix}/buckets/{{bucket_id}}"),
+            get(get_bucket)
+                .post(create_bucket)
+                .put(update_bucket)
+                .delete(delete_bucket),
+        )
+        .route(
+            &format!("{prefix}/buckets/{{bucket_id}}/events"),
+            get(get_events)
+                .post(insert_events)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            &format!("{prefix}/buckets/{{bucket_id}}/heartbeat"),
+            post(heartbeat).layer(axum::extract::DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            &format!("{prefix}/buckets/{{bucket_id}}/events/count"),
+            get(get_event_count),
+        )
+        .route(
+            &format!("{prefix}/buckets/{{bucket_id}}/events/{{event_id}}"),
+            // При условной записи клиент присылает исходное и новое событие.
+            get(get_event).put(update_event).delete(delete_event).layer(
+                axum::extract::DefaultBodyLimit::max(
+                    2 * MAX_WRITE_BODY_BYTES + MAX_REQUEST_BODY_BYTES,
+                ),
+            ),
+        )
+        .route(
+            &format!("{prefix}/buckets/{{bucket_id}}/receipts/{{request_id}}"),
+            get(get_receipt),
+        )
+        .merge(v1_extra_routes(prefix))
 }
 
 #[derive(Serialize)]
@@ -468,10 +516,12 @@ struct HealthResponse {
 struct InfoResponse {
     api_version: &'static str,
     mode: &'static str,
+    product_version: &'static str,
     server: Info,
     durable_writes: bool,
     profile_id: Option<String>,
     embedded_webui: bool,
+    webui_build_id: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -492,6 +542,7 @@ struct BucketResponse {
 struct EventsResponse {
     api_version: &'static str,
     mode: &'static str,
+    #[serde(serialize_with = "v1_mutations::serialize_native_events")]
     events: Vec<Event>,
     next_cursor: Option<String>,
 }
@@ -565,6 +616,7 @@ struct EventCountResponse {
 struct EventResponse {
     api_version: &'static str,
     mode: &'static str,
+    #[serde(serialize_with = "v1_mutations::serialize_native_event")]
     event: Event,
 }
 
@@ -737,6 +789,23 @@ fn map_datastore_error(error: DatastoreError) -> ApiError {
         DatastoreError::NoSuchKey(_) => ApiError::not_found(),
         DatastoreError::BucketAlreadyExists(_) => conflict(),
         DatastoreError::InvalidEvent(message) if message == "idempotency conflict" => conflict(),
+        DatastoreError::InvalidEvent(message) if message == "event conflict" => ApiError::new(
+            StatusCode::CONFLICT,
+            "event_conflict",
+            "Event no longer matches expected_event",
+        ),
+        DatastoreError::InvalidEvent(message) if message == "sync conflict" => ApiError::new(
+            StatusCode::CONFLICT,
+            "sync_conflict",
+            "The destination replica or its base revision changed",
+        ),
+        DatastoreError::InvalidEvent(message) if message == "export exceeds limits" => {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "export_limit_exceeded",
+                "Export exceeds the limit of 4096 events, 128 buckets or the maximum output size",
+            )
+        }
         DatastoreError::InvalidEvent(_) => ApiError::bad_request(),
         _ => ApiError::datastore_unavailable(),
     }
@@ -769,10 +838,13 @@ where
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::overloaded())?;
-    let datastore = Arc::clone(&state.datastore);
+    // Таймаут HTTP не отменяет spawn_blocking. Блокировка профиля должна
+    // оставаться у задачи до завершения операции с хранилищем.
+    let active = state.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        operation(&datastore)
+        let state = active;
+        operation(&state.datastore)
     })
     .await
     .map_err(|_| ApiError::datastore_unavailable())?;
@@ -791,9 +863,14 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
     Json(InfoResponse {
         api_version: API_VERSION,
         mode: state.mode.as_str(),
+        product_version: product_version(),
         durable_writes: state.mode == DataMode::Durable,
         profile_id: state.profile_id.as_deref().map(str::to_owned),
         embedded_webui: cfg!(feature = "embedded-webui"),
+        #[cfg(feature = "embedded-webui")]
+        webui_build_id: Some(webui::build_identity()),
+        #[cfg(not(feature = "embedded-webui"))]
+        webui_build_id: None,
         server: Info {
             hostname: if synthetic {
                 "aw-engine-synthetic".to_owned()
@@ -802,7 +879,7 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
             } else {
                 "aw-engine-read-only".to_owned()
             },
-            version: format!("v{} (aw-engine)", env!("CARGO_PKG_VERSION")),
+            version: format!("v{} (aw-engine)", product_version()),
             testing: synthetic,
             profile: if synthetic { DATA_MODE } else { "unavailable" }.to_owned(),
             device_id: if synthetic { DATA_MODE } else { "unavailable" }.to_owned(),
@@ -813,6 +890,8 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateBucketRequest {
+    #[serde(default, deserialize_with = "v1_mutations::optional_non_null")]
+    request_id: Option<String>,
     client: String,
     #[serde(rename = "type")]
     bucket_type: String,
@@ -825,6 +904,7 @@ struct CreateBucketRequest {
 #[serde(deny_unknown_fields)]
 struct InsertRequest {
     request_id: String,
+    #[serde(deserialize_with = "deserialize_write_events")]
     events: Vec<Event>,
 }
 
@@ -832,6 +912,7 @@ struct InsertRequest {
 #[serde(deny_unknown_fields)]
 struct HeartbeatRequest {
     request_id: String,
+    #[serde(deserialize_with = "deserialize_write_event")]
     event: Event,
     pulsetime: f64,
 }
@@ -872,6 +953,7 @@ fn valid_key(value: &str, max: usize) -> bool {
 fn valid_event(event: &Event) -> bool {
     event.id.is_none()
         && event.duration >= ChronoDuration::zero()
+        && event.duration.num_nanoseconds().is_some()
         && event.timestamp.timestamp_nanos_opt().is_some()
         && event
             .timestamp
@@ -889,7 +971,7 @@ async fn create_bucket(
     State(state): State<AppState>,
     path: Result<Path<String>, PathRejection>,
     payload: Result<Json<CreateBucketRequest>, JsonRejection>,
-) -> Result<Json<BucketResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     require_durable(&state)?;
     let Path(id) = path.map_err(|_| ApiError::bad_request())?;
     let request = payload.map_err(map_json_rejection)?.0;
@@ -897,8 +979,38 @@ async fn create_bucket(
         || !valid_key(&request.client, 128)
         || !valid_key(&request.bucket_type, 128)
         || request.hostname != "!local"
+        || (research_edition()
+            && !research_export::valid_bucket(&request.bucket_type, &request.client, &request.data))
     {
         return Err(ApiError::bad_request());
+    }
+    if let Some(request_id) = request.request_id {
+        if !valid_key(&request_id, 64) {
+            return Err(ApiError::bad_request());
+        }
+        let hash = fingerprint(
+            "bucket-create",
+            &(
+                &id,
+                &request.client,
+                &request.bucket_type,
+                &request.hostname,
+                &request.data,
+            ),
+        )?;
+        return Ok(write_receipt(
+            state,
+            id,
+            request_id,
+            hash,
+            DurableMutation::CreateBucket {
+                client: request.client,
+                bucket_type: request.bucket_type,
+                data: request.data,
+            },
+        )
+        .await?
+        .into_response());
     }
     let bucket = Bucket {
         bid: None,
@@ -932,7 +1044,8 @@ async fn create_bucket(
         api_version: API_VERSION,
         mode: state.mode.as_str(),
         bucket,
-    }))
+    })
+    .into_response())
 }
 
 async fn insert_events(
@@ -951,7 +1064,7 @@ async fn insert_events(
     {
         return Err(ApiError::bad_request());
     }
-    let hash = fingerprint("events", &request)?;
+    let hash = write_fingerprint("events", &request, &request.events)?;
     write_receipt(
         state,
         bucket,
@@ -978,7 +1091,7 @@ async fn heartbeat(
     {
         return Err(ApiError::bad_request());
     }
-    let hash = fingerprint("heartbeat", &request)?;
+    let hash = write_fingerprint("heartbeat", &request, std::slice::from_ref(&request.event))?;
     write_receipt(
         state,
         bucket,
@@ -998,6 +1111,9 @@ async fn write_receipt(
 ) -> Result<Json<ReceiptResponse>, ApiError> {
     let bucket_id = bucket.clone();
     let receipt = datastore_call(&state, move |datastore| {
+        if research_edition() {
+            research_export::check_mutation(datastore, &bucket, &mutation)?;
+        }
         datastore.durable_write(&bucket, &request_id, &hash, mutation)
     })
     .await?;
@@ -1082,7 +1198,7 @@ impl SettingSpec {
 #[serde(deny_unknown_fields)]
 struct SettingRequest {
     request_id: String,
-    value: SettingValue,
+    value: serde_json::Value,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1105,6 +1221,37 @@ struct SettingReceiptResponse {
     mode: &'static str,
     durable: bool,
     receipt: DurableSettingReceipt,
+}
+
+#[derive(Serialize)]
+struct SettingsResponse {
+    api_version: &'static str,
+    mode: &'static str,
+    settings: BTreeMap<&'static str, SettingValue>,
+}
+
+async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsResponse>, ApiError> {
+    let values = datastore_call(&state, |datastore| datastore.get_native_settings()).await?;
+    let mut settings = BTreeMap::new();
+    for key in ["webui.appearance", "aw-notify.enabled"] {
+        let spec = SettingSpec::resolve(key)?;
+        if let Some(raw) = values.get(spec.storage_key) {
+            let value = serde_json::from_str(raw).map_err(|_| ApiError::internal_error())?;
+            if !spec.accepts(&value) {
+                return Err(ApiError::internal_error());
+            }
+            settings.insert(spec.key, value);
+        }
+    }
+    Ok(Json(SettingsResponse {
+        api_version: API_VERSION,
+        mode: state.mode.as_str(),
+        settings,
+    }))
+}
+
+async fn missing_setting_key() -> ApiError {
+    ApiError::bad_request()
 }
 
 async fn get_setting(
@@ -1138,11 +1285,23 @@ async fn set_setting(
     let Path(key) = path.map_err(|_| ApiError::bad_request())?;
     let spec = SettingSpec::resolve(&key)?;
     let request = payload.map_err(map_json_rejection)?.0;
-    if !valid_key(&request.request_id, 64) || !spec.accepts(&request.value) {
+    if !valid_key(&request.request_id, 64) {
+        return Err(ApiError::bad_request());
+    }
+    if request.value.is_null() {
+        let delete = DeleteSettingRequest {
+            request_id: request.request_id,
+        };
+        let hash = fingerprint("setting-delete", &delete)?;
+        return write_setting_receipt(state, spec.storage_key, delete.request_id, hash, None).await;
+    }
+    let value: SettingValue =
+        serde_json::from_value(request.value.clone()).map_err(|_| ApiError::bad_request())?;
+    if !spec.accepts(&value) {
         return Err(ApiError::bad_request());
     }
     let hash = fingerprint("setting-set", &request)?;
-    let value = serde_json::to_string(&request.value).map_err(|_| ApiError::bad_request())?;
+    let value = serde_json::to_string(&value).map_err(|_| ApiError::bad_request())?;
     write_setting_receipt(
         state,
         spec.storage_key,
@@ -1350,15 +1509,21 @@ async fn query(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::overloaded())?;
-    let datastore = Arc::clone(&state.datastore);
+    let active = state.clone();
     let deadline = Instant::now() + QUERY_BUDGET;
     let results = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let state = active;
         timeperiods
             .iter()
             .map(|interval| {
-                aw_query::query_with_deadline(&query_code, interval, &datastore, Some(deadline))
-                    .map_err(map_query_error)
+                aw_query::query_with_deadline(
+                    &query_code,
+                    interval,
+                    &state.datastore,
+                    Some(deadline),
+                )
+                .map_err(map_query_error)
             })
             .collect::<Result<Vec<_>, _>>()
     })
@@ -1401,6 +1566,66 @@ async fn method_not_allowed() -> ApiError {
 #[derive(Clone, Copy)]
 struct SecurityPolicy {
     port: u16,
+    api_key_digest: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Serialize)]
+struct DiagnosticEntry {
+    method: &'static str,
+    status: u16,
+    elapsed_ms: u64,
+}
+
+async fn record_diagnostic(
+    State(entries): State<Arc<Mutex<VecDeque<DiagnosticEntry>>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = match *request.method() {
+        axum::http::Method::GET => "GET",
+        axum::http::Method::POST => "POST",
+        axum::http::Method::PUT => "PUT",
+        axum::http::Method::DELETE => "DELETE",
+        _ => "OTHER",
+    };
+    let start = Instant::now();
+    let response = next.run(request).await;
+    if let Ok(mut entries) = entries.lock() {
+        if entries.len() >= 64 {
+            entries.pop_front();
+        }
+        entries.push_back(DiagnosticEntry {
+            method,
+            status: response.status().as_u16(),
+            elapsed_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+    }
+    response
+}
+
+fn bearer_matches(request: &Request, expected: &[u8; 32]) -> bool {
+    let mut headers = request.headers().get_all(AUTHORIZATION).iter();
+    let Some(value) = headers.next().and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    if headers.next().is_some() {
+        return false;
+    }
+    let Some((scheme, key)) = value.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer")
+        || key.is_empty()
+        || key.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let actual = Sha256::digest(key.as_bytes());
+    actual
+        .iter()
+        .zip(expected)
+        .fold(0u8, |diff, (a, b)| diff | (*a ^ *b))
+        == 0
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1472,6 +1697,24 @@ async fn host_origin_guard(
         }
     }
 
+    let path = request.uri().path();
+    if path.starts_with("/api/v1/") && !matches!(path, "/api/v1/health" | "/api/v1/info") {
+        if let Some(expected) = &policy.api_key_digest {
+            if !bearer_matches(&request, expected) {
+                let mut response = ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "unauthorized",
+                    "Bearer authentication is required",
+                )
+                .into_response();
+                response
+                    .headers_mut()
+                    .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+                return response;
+            }
+        }
+    }
+
     next.run(request).await
 }
 
@@ -1480,6 +1723,9 @@ async fn profile_guard(
     request: Request,
     next: Next,
 ) -> Response {
+    let path = request.uri().path();
+    let version_bound = path.starts_with("/api/v1/version-bound/");
+    let profile_bound = path.starts_with("/api/v1/profile-bound/") || version_bound;
     let mut headers = request.headers().get_all(PROFILE_ID_HEADER).iter();
     if let Some(header) = headers.next() {
         let id = header.to_str().ok();
@@ -1494,10 +1740,35 @@ async fn profile_guard(
             )
             .into_response();
         }
-    } else if request.uri().path().starts_with("/api/v1/profile-bound/") {
+    } else if profile_bound {
         return ApiError::bad_request().into_response();
     }
-    next.run(request).await
+    let mut versions = request.headers().get_all(PRODUCT_VERSION_HEADER).iter();
+    let verified_version = if let Some(header) = versions.next() {
+        if versions.next().is_some() || !version_bound {
+            return ApiError::bad_request().into_response();
+        }
+        if header.to_str().ok() != Some(product_version()) {
+            return ApiError::new(
+                StatusCode::CONFLICT,
+                "product_version_mismatch",
+                "The selected native product version changed",
+            )
+            .into_response();
+        }
+        Some(header.clone())
+    } else if version_bound {
+        return ApiError::bad_request().into_response();
+    } else {
+        None
+    };
+    let mut response = next.run(request).await;
+    if let Some(version) = verified_version {
+        response
+            .headers_mut()
+            .insert(PRODUCT_VERSION_HEADER, version);
+    }
+    response
 }
 
 async fn request_limits(
@@ -1527,6 +1798,15 @@ mod tests {
 
     const TEST_PORT: u16 = 5600;
     const TEST_HOST: &str = "127.0.0.1:5600";
+
+    #[test]
+    fn oversized_export_has_a_distinct_client_error() {
+        let error =
+            map_datastore_error(DatastoreError::InvalidEvent("export exceeds limits".into()));
+        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code, "export_limit_exceeded");
+        assert!(error.message.contains("4096"));
+    }
 
     async fn test_state() -> AppState {
         let datastore = tokio::task::spawn_blocking(seed_synthetic_datastore)
@@ -1563,6 +1843,430 @@ mod tests {
             .await
             .expect("bounded response body");
         serde_json::from_slice(&bytes).expect("JSON response")
+    }
+
+    #[tokio::test]
+    async fn native_mutations_preserve_ids_and_replay_deleted_bucket_receipts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("native");
+        let state = open_durable_profile(path.clone()).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        let bucket = "/api/v1/buckets/test-native";
+        let create = r#"{"client":"test","type":"test","hostname":"!local"}"#;
+        assert_eq!(
+            send(&app, Method::POST, bucket, create, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let update = r#"{"request_id":"update-bucket","client":"test","type":"test","data":{"label":"тест"}}"#;
+        assert_eq!(
+            send(&app, Method::PUT, bucket, update, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let events = format!("{bucket}/events");
+        let inserted = response_json(send(&app, Method::POST, &events,
+            r#"{"request_id":"insert","events":[{"timestamp":"2026-01-01T00:00:00Z","duration":1,"data":{}}]}"#, TEST_HOST, None).await).await;
+        let id = inserted["receipt"]["event_ids"][0].as_str().unwrap();
+        let event = format!("{events}/{id}");
+        let updated = response_json(send(&app, Method::PUT, &event,
+            r#"{"request_id":"update-event","event":{"timestamp":"2026-01-01T00:00:00Z","duration":2,"data":{"value":1}}}"#, TEST_HOST, None).await).await;
+        assert_eq!(updated["receipt"]["event_ids"][0], id);
+        assert_eq!(
+            response_json(send(&app, Method::GET, &event, "", TEST_HOST, None).await).await
+                ["event"]["data"]["value"],
+            1
+        );
+        let delete = r#"{"request_id":"delete"}"#;
+        assert_eq!(
+            send(&app, Method::DELETE, &event, delete, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mixed =
+            json!({"request_id":"mixed","event_ids":[id,"9223372036854775807"]}).to_string();
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                &format!("{events}/delete?force=1"),
+                &mixed,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&app, Method::GET, &event, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let deleted = response_json(
+            send(
+                &app,
+                Method::DELETE,
+                &format!("{event}?force=1"),
+                delete,
+                TEST_HOST,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(deleted["receipt"]["event_ids"][0], id);
+        assert_eq!(
+            response_json(
+                send(
+                    &app,
+                    Method::DELETE,
+                    &format!("{event}?force=1"),
+                    delete,
+                    TEST_HOST,
+                    None
+                )
+                .await
+            )
+            .await,
+            deleted
+        );
+        let delete_bucket = r#"{"request_id":"delete-bucket"}"#;
+        let removed = response_json(
+            send(
+                &app,
+                Method::DELETE,
+                &format!("{bucket}?force=1"),
+                delete_bucket,
+                TEST_HOST,
+                None,
+            )
+            .await,
+        )
+        .await;
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+        let state = open_durable_profile(path).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        assert_eq!(
+            response_json(
+                send(
+                    &app,
+                    Method::GET,
+                    &format!("{bucket}/receipts/delete-bucket"),
+                    "",
+                    TEST_HOST,
+                    None
+                )
+                .await
+            )
+            .await,
+            removed
+        );
+        assert_eq!(
+            send(&app, Method::POST, bucket, create, TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            response_json(
+                send(
+                    &app,
+                    Method::DELETE,
+                    &format!("{bucket}?force=1"),
+                    delete_bucket,
+                    TEST_HOST,
+                    None
+                )
+                .await
+            )
+            .await,
+            removed
+        );
+        assert_eq!(
+            send(&app, Method::GET, bucket, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        drop(app);
+        state.close().await.unwrap();
+    }
+
+    #[test]
+    fn heartbeat_checks_exact_fields_and_keeps_numeric_receipt_hashes() {
+        let mut input = json!({
+            "request_id":"beat", "pulsetime":5,
+            "event":{"id":null,"timestamp":"2026-01-01T00:00:00Z","duration":1.25,"data":{}}
+        });
+        let old: HeartbeatRequest = serde_json::from_value(input.clone()).unwrap();
+        let legacy = fingerprint("heartbeat", &old).ok().unwrap();
+        input["event"]["duration_ns"] = json!("1250000000");
+        let exact: HeartbeatRequest = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(
+            write_fingerprint("heartbeat", &exact, std::slice::from_ref(&exact.event)).ok(),
+            Some(legacy)
+        );
+        input["event"]["duration_ns"] = json!("1250000001");
+        assert!(serde_json::from_value::<HeartbeatRequest>(input.clone()).is_err());
+        input["event"]["duration_ns"] = json!("1250000000");
+        input["event"]["id"] = json!(2);
+        input["event"]["id_str"] = json!("3");
+        assert!(serde_json::from_value::<HeartbeatRequest>(input).is_err());
+    }
+
+    #[tokio::test]
+    async fn native_import_is_atomic_and_exports_exact_ids_and_unicode() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = open_durable_profile(directory.path().join("native")).unwrap();
+        let app = router(state.clone(), TEST_PORT);
+        let bucket = |id: &str| json!({"id":id,"client":"test","type":"test","hostname":"!local","events":[{"id":"9007199254740993","timestamp":"2026-01-01T00:00:00Z","duration_ns":"9007199254740993","data":{"label":"Привет 世界"}}]});
+        let mixed =
+            json!({"request_id":"mixed","buckets":{"a":bucket("a"),"b":bucket("b")}}).to_string();
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/import",
+                &mixed,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            send(&app, Method::GET, "/api/v1/buckets/a", "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::GET,
+                "/api/v1/import/receipts/mixed",
+                "",
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        let body = json!({"request_id":"valid","buckets":{"a":bucket("a")}}).to_string();
+        let receipt =
+            response_json(send(&app, Method::POST, "/api/v1/import", &body, TEST_HOST, None).await)
+                .await;
+        assert_eq!(receipt["receipt"]["event_ids"]["a"][0], "9007199254740993");
+        assert_eq!(
+            response_json(send(&app, Method::POST, "/api/v1/import", &body, TEST_HOST, None).await)
+                .await,
+            receipt
+        );
+        let mut export =
+            response_json(send(&app, Method::GET, "/api/v1/export", "", TEST_HOST, None).await)
+                .await;
+        let event = &export["buckets"]["a"]["events"][0];
+        assert_eq!(event["id"], "9007199254740993");
+        assert_eq!(event["duration_ns"], "9007199254740993");
+        assert_eq!(event["data"]["label"], "Привет 世界");
+        let csv = send(
+            &app,
+            Method::GET,
+            "/api/v1/buckets/a/export/csv",
+            "",
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(csv.status(), StatusCode::OK);
+        let bytes = to_bytes(csv.into_body(), MAX_RESPONSE_BYTES).await.unwrap();
+        assert!(std::str::from_utf8(&bytes).unwrap().contains("Привет 世界"));
+        let other = open_durable_profile(directory.path().join("other")).unwrap();
+        let other_app = router(other.clone(), TEST_PORT);
+        export["request_id"] = json!("roundtrip");
+        let imported = send(
+            &other_app,
+            Method::POST,
+            "/api/v1/import",
+            &export.to_string(),
+            TEST_HOST,
+            None,
+        )
+        .await;
+        assert_eq!(imported.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(imported).await["receipt"]["event_ids"]["a"][0],
+            "9007199254740993"
+        );
+        drop(other_app);
+        other.close().await.unwrap();
+        drop(app);
+        state.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_null_delete_and_backup_restore_fork_preserve_receipts() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("native");
+        let backup = directory.path().join("backup");
+        let target = directory.path().join("restored");
+        let state = open_durable_profile(source.clone()).unwrap();
+        let profile_id = state.profile_id.as_deref().unwrap().to_owned();
+        let app = router(state.clone(), TEST_PORT);
+        let url = "/api/v1/settings/webui.appearance";
+        assert_eq!(
+            send(
+                &app,
+                Method::POST,
+                url,
+                r#"{"request_id":"set","value":"dark"}"#,
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let receipt = response_json(
+            send(
+                &app,
+                Method::POST,
+                url,
+                r#"{"request_id":"remove","value":null}"#,
+                TEST_HOST,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(receipt["receipt"]["exists"], false);
+        assert_eq!(
+            response_json(
+                send(
+                    &app,
+                    Method::DELETE,
+                    url,
+                    r#"{"request_id":"remove"}"#,
+                    TEST_HOST,
+                    None
+                )
+                .await
+            )
+            .await,
+            receipt
+        );
+        assert_eq!(
+            send(&app, Method::GET, url, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(backup_native_profile(&source, &backup).is_err());
+        assert!(!backup.exists());
+        drop(app);
+        state.close().await.unwrap();
+        drop(state);
+        backup_native_profile(&source, &backup).unwrap();
+        let original_manifest = std::fs::read(backup.join("manifest.json")).unwrap();
+        let original_snapshot = std::fs::read(backup.join(PROFILE_DATABASE)).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(&original_manifest).unwrap();
+        assert_eq!(manifest["version"], 2);
+        assert_eq!(manifest["profile_id"].as_str(), Some(profile_id.as_str()));
+        restore_native_profile(&backup, &target).unwrap();
+        assert!(restore_native_profile(&backup, &target).is_err());
+        let restored = open_durable_profile(target.clone()).unwrap();
+        let restored_id = restored.profile_id.as_deref().unwrap().to_owned();
+        assert!(valid_profile_id(&restored_id));
+        assert_ne!(restored_id, profile_id);
+        assert!(restore_native_profile(&backup, &target).is_err());
+        let restored_app = router(restored.clone(), TEST_PORT);
+        let stale_request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/api/v1/profile-bound/settings/webui.appearance")
+            .header(HOST, TEST_HOST)
+            .header(CONTENT_TYPE, "application/json")
+            .header(PROFILE_ID_HEADER, profile_id.as_str())
+            .body(Body::from(
+                r#"{"request_id":"after-backup","value":"light"}"#,
+            ))
+            .unwrap();
+        let stale_response = restored_app.clone().oneshot(stale_request).await.unwrap();
+        assert_eq!(stale_response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(stale_response).await["error"]["code"],
+            "profile_mismatch"
+        );
+        assert_eq!(
+            send(&restored_app, Method::GET, url, "", TEST_HOST, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let bound_receipt = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/api/v1/profile-bound/settings/webui.appearance/receipts/remove")
+            .header(HOST, TEST_HOST)
+            .header(PROFILE_ID_HEADER, restored_id.as_str())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            response_json(restored_app.clone().oneshot(bound_receipt).await.unwrap()).await,
+            receipt
+        );
+        assert_eq!(
+            response_json(
+                send(
+                    &restored_app,
+                    Method::GET,
+                    &format!("{url}/receipts/remove"),
+                    "",
+                    TEST_HOST,
+                    None
+                )
+                .await
+            )
+            .await,
+            receipt
+        );
+        drop(restored_app);
+        restored.close().await.unwrap();
+        drop(restored);
+        assert_eq!(
+            std::fs::read(backup.join("manifest.json")).unwrap(),
+            original_manifest
+        );
+        // Полный V1 snapshot также восстанавливается как отдельный fork.
+        manifest["version"] = json!(1);
+        let legacy_manifest = serde_json::to_vec(&manifest).unwrap();
+        std::fs::write(backup.join("manifest.json"), &legacy_manifest).unwrap();
+        let second = directory.path().join("second-restored");
+        restore_native_profile(&backup, &second).unwrap();
+        let second_state = open_durable_profile(second).unwrap();
+        let second_id = second_state.profile_id.as_deref().unwrap();
+        assert_ne!(second_id, profile_id.as_str());
+        assert_ne!(second_id, restored_id.as_str());
+        second_state.close().await.unwrap();
+        assert_eq!(
+            std::fs::read(backup.join("manifest.json")).unwrap(),
+            legacy_manifest
+        );
+        assert_eq!(
+            std::fs::read(backup.join(PROFILE_DATABASE)).unwrap(),
+            original_snapshot
+        );
+        std::fs::write(backup.join("manifest.json"), b"{}").unwrap();
+        let invalid = directory.path().join("invalid");
+        assert!(restore_native_profile(&backup, &invalid).is_err());
+        assert!(!invalid.exists());
     }
 
     #[tokio::test]
@@ -1634,6 +2338,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_version_pin_rejects_mismatched_mutation_and_echoes_verified_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = open_durable_profile(directory.path().join("native")).unwrap();
+        let profile_id = state.profile_id.as_deref().unwrap().to_owned();
+        let app = router(state.clone(), TEST_PORT);
+        let url = "/api/v1/version-bound/settings/webui.appearance";
+        let request = |path: &str, version: Option<&str>| {
+            let mut builder = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(HOST, TEST_HOST)
+                .header(CONTENT_TYPE, "application/json")
+                .header(PROFILE_ID_HEADER, &profile_id);
+            if let Some(version) = version {
+                builder = builder.header(PRODUCT_VERSION_HEADER, version);
+            }
+            builder
+                .body(Body::from(
+                    r#"{"request_id":"desktop-version-pin","value":"dark"}"#,
+                ))
+                .unwrap()
+        };
+        let mismatch_version = format!("{}-different", product_version());
+        let rejected = app
+            .clone()
+            .oneshot(request(url, Some(&mismatch_version)))
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(rejected).await["error"]["code"],
+            "product_version_mismatch"
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(request(url, None))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(request(
+                    "/api/v1/profile-bound/settings/webui.appearance",
+                    Some(product_version())
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &app,
+                Method::GET,
+                "/api/v1/settings/webui.appearance",
+                "",
+                TEST_HOST,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        let accepted = app
+            .clone()
+            .oneshot(request(url, Some(product_version())))
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(
+            accepted
+                .headers()
+                .get(PRODUCT_VERSION_HEADER)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            product_version()
+        );
+        let _all_slots = Arc::clone(&state.request_slots)
+            .acquire_many_owned(MAX_CONCURRENT_REQUESTS as u32)
+            .await
+            .unwrap();
+        let overloaded = app
+            .clone()
+            .oneshot(request(url, Some(product_version())))
+            .await
+            .unwrap();
+        assert_eq!(overloaded.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            overloaded
+                .headers()
+                .get(PRODUCT_VERSION_HEADER)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            product_version()
+        );
+        drop(app);
+        state.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn native_notify_setting_is_typed_opt_in_and_durable() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("native");
@@ -1649,7 +2457,7 @@ mod tests {
         for invalid in [
             r#"{"request_id":"bad","value":"true"}"#,
             r#"{"request_id":"bad","value":"dark"}"#,
-            r#"{"request_id":"bad","value":null}"#,
+            r#"{"request_id":"bad"}"#,
         ] {
             assert_eq!(
                 send(&app, Method::POST, url, invalid, TEST_HOST, None)
@@ -1745,7 +2553,7 @@ mod tests {
                 &app,
                 Method::POST,
                 url,
-                r#"{"request_id":"null","value":null}"#,
+                r#"{"request_id":"missing"}"#,
                 TEST_HOST,
                 None
             )
@@ -2110,7 +2918,16 @@ mod tests {
         let body = response_json(info).await;
         assert_eq!(body["api_version"], "v1");
         assert_eq!(body["mode"], DATA_MODE);
+        assert_eq!(body["product_version"], product_version());
+        #[cfg(feature = "embedded-webui")]
+        assert_eq!(body["webui_build_id"], webui::build_identity());
+        #[cfg(not(feature = "embedded-webui"))]
+        assert!(body["webui_build_id"].is_null());
         assert_eq!(body["server"]["hostname"], "aw-engine-synthetic");
+        assert_eq!(
+            body["server"]["version"],
+            format!("v{} (aw-engine)", product_version())
+        );
         assert_eq!(body["server"]["testing"], true);
         assert_eq!(body["server"]["profile"], DATA_MODE);
         assert_eq!(body["server"]["device_id"], DATA_MODE);

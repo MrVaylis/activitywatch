@@ -20,6 +20,11 @@
   import AppearanceSettings from '#lib/components/appearance-settings.svelte';
   import NotificationSettings from '#lib/components/notification-settings.svelte';
   import QueryExplorer from '#lib/components/query-explorer.svelte';
+  import M6DatasetPanel from '#lib/components/m6-dataset-panel.svelte';
+  import M6ResourceEditor from '#lib/components/m6-resource-editor.svelte';
+  import M6Stopwatch from '#lib/components/m6-stopwatch.svelte';
+  import M6DevPanel from '#lib/components/m6-dev-panel.svelte';
+  import { isGoals, type AlertGoal } from '#lib/activity/m6-model.ts';
   import { activityApi as api, activityDate, activityPath, nativeMode } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
   import type { ActivityEvent, BucketMetadata, ServerInfo } from '#lib/api/types.ts';
@@ -33,6 +38,8 @@
   const eventsState = new RequestState<ActivityEvent[]>();
 
   let route = $derived(resolveLegacyRoute(page.url.pathname));
+  let alertGoals = $state.raw<AlertGoal[]>([]);
+  let alertGoalsProfile = $state<string | undefined>(undefined);
   let bucketList = $derived(Object.values(bucketsState.data ?? {}));
   let totalSeconds = $derived(
     (eventsState.data ?? []).reduce((total, event) => total + event.duration, 0),
@@ -67,7 +74,7 @@
 
   $effect(() => {
     if (route.redirectTo) {
-      void goto(route.redirectTo + page.url.search, { replace: true });
+      void goto(route.redirectTo + page.url.search, { replaceState: true });
       return;
     }
     if (route.kind !== 'home') return;
@@ -248,6 +255,17 @@
   <BucketsPanel />
 {:else if route.kind === 'query'}
   <QueryExplorer />
+{:else if route.kind === 'alerts'}
+  <div class="space-y-5">
+    <M6ResourceEditor resource="alerts" onDraft={(value, profileId) => { alertGoals = isGoals(value) ? value : []; alertGoalsProfile = profileId; }} />
+    <M6DatasetPanel kind="alerts" title={route.title} goals={alertGoals} goalsProfile={alertGoalsProfile} />
+  </div>
+{:else if route.kind === 'timespiral' || route.kind === 'billing' || route.kind === 'analysis' || route.kind === 'graph'}
+  {#key route.kind}<M6DatasetPanel kind={route.kind} title={route.title} />{/key}
+{:else if route.kind === 'stopwatch'}
+  <M6Stopwatch />
+{:else if route.kind === 'dev'}
+  <M6DevPanel />
 {:else if route.kind === 'settings'}
   <div class="space-y-6">
     <div>
@@ -263,7 +281,7 @@
           aria-current={route.params?.group === group.id ? 'page' : undefined}
           class="rounded-xl border border-border bg-card p-4 motion-safe:transition-colors motion-safe:duration-100 hover:border-primary/40 hover:bg-accent/50 aria-[current=page]:border-primary aria-[current=page]:bg-primary/5"
           ><p class="text-sm font-semibold">{group.label}</p>
-          <p class="mt-1 text-xs text-muted-foreground">{group.id === 'appearance' ? 'Цветовая тема' : group.id === 'notifications' ? 'Разрешение локальных уведомлений' : 'В разработке'}</p></a
+          <p class="mt-1 text-xs text-muted-foreground">{group.id === 'appearance' ? 'Цветовая тема' : group.id === 'notifications' ? 'Разрешение локальных уведомлений' : 'Локальные параметры и доступность API'}</p></a
         >
       {/each}
     </div>
@@ -271,29 +289,22 @@
       <AppearanceSettings />
     {:else if route.params?.group === 'notifications'}
       <NotificationSettings />
+    {:else if route.params?.group === 'categorization'}
+      <M6ResourceEditor resource="categories" />
+    {:else if route.params?.group === 'privacy'}
+      <M6ResourceEditor resource="privacy" />
+    {:else if route.params?.group === 'developer'}
+      <M6DevPanel />
     {:else}
-      <Card class="p-5">
-        <p class="text-sm font-medium">
-          Раздел «{settingsGroups.find((group) => group.id === route.params?.group)?.label ??
-            'Общие'}»
-        </p>
-        <p class="mt-2 text-sm leading-6 text-muted-foreground">
-          Маршрут и оболочка готовы. Перенос чтения/записи настроек и legacy-поведения относится к
-          следующим вертикальным срезам.
-        </p>
-      </Card>
+      <M6DevPanel />
+      <M6ResourceEditor resource="preferences" />
+      <M6ResourceEditor resource="views" />
     {/if}
   </div>
 {:else if route.kind === 'category-builder'}
   <div class="space-y-5">
-    <Badge variant="muted">ROUTE SCAFFOLD</Badge>
     <h1 class="text-3xl font-semibold tracking-tight">Редактор категорий</h1>
-    <Card class="p-6"
-      ><p class="text-sm leading-6 text-muted-foreground">
-        Legacy URL сохранён. Редактирование наборов, правил, регулярных выражений и импорт категорий
-        ещё не перенесены.
-      </p></Card
-    >
+    <M6ResourceEditor resource="categories" />
   </div>
 {:else if route.kind === 'not-found'}
   <div class="mx-auto max-w-xl py-16 text-center">

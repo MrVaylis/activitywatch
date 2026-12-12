@@ -12,8 +12,9 @@ pub use database::{
     OwnershipRegistry,
 };
 pub use paths::{
-    probe_existing_directory, resolve, Category, DesktopDefaults, DesktopPlatform, ModuleOverride,
-    Profile, ResolveOptions, ResolvedConfig, ResolvedPath, Roots, Source, TestingLayout,
+    probe_existing_directory, resolve, resolve_native_runtime, Category, DesktopDefaults,
+    DesktopPlatform, ModuleOverride, Profile, ResolveOptions, ResolvedConfig, ResolvedPath, Roots,
+    Source, TestingLayout,
 };
 
 #[derive(Debug, thiserror::Error)]

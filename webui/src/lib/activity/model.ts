@@ -13,6 +13,7 @@ const timestampFormat = new Intl.DateTimeFormat('ru-RU', {
 export interface EventRow {
   bucket: BucketMetadata;
   event: ActivityEvent;
+  category?: string;
   duration: number;
   start: number;
   end: number;
@@ -125,6 +126,7 @@ export function eventRows(
   buckets: Record<string, BucketMetadata>,
   events: Record<string, ActivityEvent[]>,
   range: EventRange = {},
+  categories?: ReadonlyMap<ActivityEvent, string>,
 ): EventRow[] {
   const rows: EventRow[] = [];
   let intervalBounds: [number, number] | undefined;
@@ -133,7 +135,14 @@ export function eventRows(
       const interval = clipEventToBounds(event, (intervalBounds ??= bounds(range)));
       if (!interval) continue;
       const [start, end] = interval;
-      rows.push({ bucket, event, start, end, duration: (end - start) / 1000 });
+      rows.push({
+        bucket,
+        event,
+        start,
+        end,
+        duration: (end - start) / 1000,
+        ...(categories?.has(event) ? { category: categories.get(event) } : {}),
+      });
     }
   }
   return rows.sort((a, b) => a.start - b.start || a.bucket.id.localeCompare(b.bucket.id));
@@ -223,9 +232,16 @@ export function selectRows(rows: EventRow[], filters: Filters = {}): EventRow[] 
 }
 
 export function categoryName(row: EventRow): string {
-  return typeof row.event.data.category === 'string' && row.event.data.category
-    ? row.event.data.category
-    : 'Без категории';
+  if (row.category !== undefined) return row.category;
+  const value = row.event.data.$category ?? row.event.data.category;
+  if (
+    value === 'Uncategorized' ||
+    (Array.isArray(value) && value.length === 1 && value[0] === 'Uncategorized')
+  )
+    return 'Без категории';
+  if (Array.isArray(value) && value.length > 0 && value.every((part) => typeof part === 'string'))
+    return value.join(' / ');
+  return typeof value === 'string' && value ? value : 'Без категории';
 }
 
 export function aggregateRows(rows: EventRow[], label: (row: EventRow) => string): Group[] {
@@ -297,11 +313,11 @@ export function bucketExport(
 ) {
   return {
     buckets: Object.fromEntries(
-      Object.values(buckets).map((bucket) => [
+      (Object.values(buckets) as (BucketMetadata & { profile_id?: unknown })[]).map(({ profile_id: _sourceProfile, ...bucket }) => [
         bucket.id,
         {
           ...bucket,
-          events: (events[bucket.id] ?? []).map(({ id: _id, ...event }) => event),
+          events: (events[bucket.id] ?? []).map(({ id: _id, id_str: _idStr, profile_id: _profileId, ...event }) => event),
         },
       ]),
     ),

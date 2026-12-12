@@ -20,6 +20,11 @@ export interface BucketMetadata {
 
 export interface ActivityEvent {
   id?: number | string;
+  /** Точные поля native v1; числовая duration служит представлению. */
+  id_str?: string;
+  duration_ns?: string;
+  /** Локальное происхождение события, устанавливается только bound read client. */
+  profile_id?: string;
   timestamp: string;
   duration: number;
   data: Record<string, JsonValue>;
@@ -51,10 +56,13 @@ export interface QueryResult {
 export type SettingsMap = Record<string, JsonValue>;
 
 export interface ApiRequest {
-  method: 'GET' | 'POST' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
   body?: unknown;
   profileId?: string;
+  /** Сохранять целые JSON-литералы вне безопасного диапазона JS как десятичные строки. */
+  preserveLargeIntegers?: boolean;
+  exportFormat?: 'native-json' | 'research-json';
   signal: AbortSignal;
 }
 

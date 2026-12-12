@@ -155,11 +155,14 @@ impl DesktopDefaults {
         self.config.join("activitywatch").join("paths.toml")
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self, native: bool) -> Result<(), Error> {
         for path in [&self.data, &self.config, &self.cache, &self.logs] {
             validate_absolute(path, "platform default")?;
         }
         for base in &self.legacy_data_bases {
+            if native && is_unc(base) {
+                continue;
+            }
             validate_absolute(base, "legacy data base")?;
         }
         Ok(())
@@ -339,6 +342,99 @@ fn profile_root(path: PathBuf, profile: &Profile) -> PathBuf {
     }
 }
 
+// UNC не может быть выбранным native-путём. Сетевой каталог Roaming
+// не открываем даже для проверки пересечения с локальным профилем.
+fn is_unc(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..))
+    )
+}
+
+fn legacy_namespace(component: Component<'_>) -> bool {
+    component.as_os_str().to_str().is_some_and(|part| {
+        part.eq_ignore_ascii_case("activitywatch")
+            || part.to_ascii_lowercase().starts_with("activitywatch-")
+    })
+}
+
+fn check_native_root(defaults: &DesktopDefaults, physical: &Path) -> Result<(), Error> {
+    // Проверяем проекцию после inspect: в ней уже раскрыты короткие имена
+    // существующих каталогов. Без компонента legacy пересечение невозможно.
+    if !physical.components().any(legacy_namespace) {
+        return Ok(());
+    }
+    let physical = comparison_path(physical);
+    let check = |base: &Path| {
+        if physical
+            .strip_prefix(comparison_path(base))
+            .ok()
+            .and_then(|suffix| suffix.components().next())
+            .is_some_and(legacy_namespace)
+        {
+            return Err(Error::PathConflict("native and legacy directories"));
+        }
+        Ok(())
+    };
+    for base in [
+        &defaults.data,
+        &defaults.config,
+        &defaults.cache,
+        &defaults.logs,
+    ] {
+        check(&inspect(base, Expected::Directory, "platform base")?.projected)?;
+    }
+    for base in &defaults.legacy_data_bases {
+        if is_unc(base) {
+            continue;
+        }
+        match inspect(base, Expected::Directory, "legacy data base") {
+            Ok(info) => check(&info.projected)?,
+            // На отсутствующем томе или под обычным файлом не может быть
+            // выбранного каталога: сам он уже прошёл строгую проверку.
+            Err(Error::WrongFileType | Error::MissingVolume) => continue,
+            // Разрешаем ссылку только для сравнения с историческим путём.
+            // Неоднозначный алиас по-прежнему блокирует выбор профиля.
+            Err(Error::RedirectedPath) => {
+                let target = fs::canonicalize(base).map_err(|_| Error::RedirectedPath)?;
+                check(&target)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Общий снимок путей для нового native runtime. Модули получают собственные
+/// каталоги, а legacy SQLite в этом режиме не обнаруживается и не открывается.
+/// Выбор профиля должен быть явным; создание каталогов остаётся за владельцем
+/// соответствующего модуля после проверки снимка.
+pub fn resolve_native_runtime(
+    defaults: &DesktopDefaults,
+    env: &Environment,
+    profile: &str,
+) -> Result<ResolvedConfig, Error> {
+    if profile.is_empty() || env.profile.as_deref().is_some_and(|name| name != profile) {
+        return Err(Error::PathConflict("native profile selection"));
+    }
+    let profile = Profile::parse(profile)?;
+    resolve_impl(
+        defaults,
+        env,
+        &ResolveOptions {
+            cli_profile: Some(profile.name().to_owned()),
+            testing_layout: profile.is_testing().then_some(TestingLayout::Isolated),
+            modules: ["aw-engine", "aw-agent", "aw-notify", "aw-sync"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            ..ResolveOptions::default()
+        },
+        true,
+    )
+}
+
 /// Единая точка чтения и проверки конфигурации. Не создаёт каталоги и БД.
 /// Обязательные anchors томов задаёт вызывающий адаптер (в частности mount
 /// points Unix); существование каталога само по себе не доказывает mount identity.
@@ -347,14 +443,30 @@ pub fn resolve(
     env: &Environment,
     options: &ResolveOptions,
 ) -> Result<ResolvedConfig, Error> {
-    defaults.validate()?;
+    resolve_impl(defaults, env, options, false)
+}
+
+fn resolve_impl(
+    defaults: &DesktopDefaults,
+    env: &Environment,
+    options: &ResolveOptions,
+    native: bool,
+) -> Result<ResolvedConfig, Error> {
+    defaults.validate(native)?;
     env.validate()?;
     for volume in &options.required_volumes {
         if !inspect(volume, Expected::Directory, "required volume")?.exists {
             return Err(Error::MissingVolume);
         }
     }
-    let file = Config::load(&defaults.discovery_file(), env)?;
+    // Underscore cannot be produced by the legacy appname's hyphen prefix.
+    const NATIVE_NAMESPACE: &str = "activitywatch_native";
+    let default_discovery = if native {
+        defaults.config.join(NATIVE_NAMESPACE).join("paths.toml")
+    } else {
+        defaults.discovery_file()
+    };
+    let file = Config::load(&default_discovery, env)?;
     let profile = Profile::parse(
         options
             .cli_profile
@@ -391,11 +503,26 @@ pub fn resolve(
     };
     let roots = Roots(Category::ALL.map(|kind| {
         if let Some(mut root) = explicit_root(&file, env, kind) {
-            root.path = profile_root(root.path, &profile);
+            root.path = if native {
+                root.path
+                    .join(NATIVE_NAMESPACE)
+                    .join("profiles")
+                    .join(profile.name())
+            } else {
+                profile_root(root.path, &profile)
+            };
             root
         } else {
             ResolvedPath {
-                path: defaults.root(kind, &appname),
+                path: if native {
+                    defaults
+                        .root(kind, NATIVE_NAMESPACE)
+                        .join("profiles")
+                        .join(profile.name())
+                        .join(kind.key())
+                } else {
+                    defaults.root(kind, &appname)
+                },
                 source: Source::PlatformDefault,
             }
         }
@@ -404,6 +531,9 @@ pub fn resolve(
     for kind in Category::ALL {
         let root = roots.get(kind);
         let physical = inspect(root.path(), Expected::Directory, kind.key())?.projected;
+        if native {
+            check_native_root(defaults, &physical)?;
+        }
         for (previous, source) in &checked_roots {
             let explicit = root.source != Source::PlatformDefault;
             let previous_explicit = *source != Source::PlatformDefault;
@@ -465,7 +595,10 @@ pub fn resolve(
         }
     }
     let mut rust_candidates = Vec::new();
-    for base in std::iter::once(&defaults.data).chain(defaults.legacy_data_bases.iter()) {
+    for base in std::iter::once(&defaults.data)
+        .chain(defaults.legacy_data_bases.iter())
+        .filter(|_| !native)
+    {
         let layouts = if profile.is_testing() {
             vec![
                 ("activitywatch", "sqlite-testing.db"),
@@ -486,10 +619,7 @@ pub fn resolve(
         testing_layout: layout,
         roots,
         modules,
-        discovery_file: env
-            .paths_file
-            .clone()
-            .unwrap_or_else(|| defaults.discovery_file()),
+        discovery_file: env.paths_file.clone().unwrap_or(default_discovery),
         schema_version: file.schema_version(),
         dbpath: options.dbpath.clone(),
         allow_empty_data: env.allow_empty_data,

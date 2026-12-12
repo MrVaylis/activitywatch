@@ -4,8 +4,13 @@
   import { categoryName, formatDuration, formatTimestamp } from '#lib/activity/model.ts';
   import Button from '#lib/components/ui/button.svelte';
   import Card from '#lib/components/ui/card.svelte';
+  import M6EventEdit from './m6-event-edit.svelte';
 
-  let { rows, label = 'События' }: { rows: EventRow[]; label?: string } = $props();
+  let {
+    rows,
+    label = 'События',
+    onChanged,
+  }: { rows: EventRow[]; label?: string; onChanged?: () => void } = $props();
   let limit = $state(50);
   let selected = $state.raw<EventRow | null>(null);
   let detailHeading = $state<HTMLHeadingElement>();
@@ -125,12 +130,24 @@
       <Button variant="outline" size="sm" onclick={closeDetails}>Закрыть</Button>
     </div>
     <p class="text-xs text-muted-foreground">
-      Оригинал в fixture, до применения фильтров и обрезки диапазона.
+      Исходная запись до применения фильтров и обрезки диапазона.
     </p>
-    <pre class="overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(
+    <pre
+      class="overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(
         selected.event,
         null,
         2,
       )}</pre>
+    {#if onChanged}
+      {#key JSON.stringify([selected.bucket.id, selected.event.id])}
+        <M6EventEdit
+          row={selected}
+          onSaved={() => {
+            void closeDetails();
+            onChanged?.();
+          }}
+        />
+      {/key}
+    {/if}
   </Card>
 {/if}

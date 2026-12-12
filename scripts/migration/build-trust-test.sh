@@ -26,6 +26,7 @@ usage() {
   AW_TBUILD_CPU         лимит CPU, по умолчанию 2
   AW_TBUILD_RAM         лимит памяти, по умолчанию 8g
   AW_RUST_TOOLCHAIN     Rust toolchain, по умолчанию 1.99.0
+  AW_TBUILD_TARGET      явный Rust target для cross-build
   AW_BUILD_ALLOW_DIRTY  разрешить временный снимок изменённого checkout, по умолчанию 0
 EOF
 }
@@ -169,7 +170,16 @@ tbuild_root="${AW_TBUILD_ROOT:-/var/lib/tbuild/activitywatch}"
 export TBUILD_ROOT="$tbuild_root"
 
 toolchain="${AW_RUST_TOOLCHAIN:-1.99.0}"
+target_args=()
+if [[ -n "${AW_TBUILD_TARGET:-}" ]]; then
+    [[ "$AW_TBUILD_TARGET" =~ ^[A-Za-z0-9._-]+$ ]] || die "недопустимый target triple"
+    target_args=(--env "CARGO_BUILD_TARGET=$AW_TBUILD_TARGET")
+fi
 image="${AW_TBUILD_IMAGE:-$SCRIPT_DIR/rust-builder}"
+if [[ "$image" == "$REPO_ROOT/scripts/migration/rust-builder/native-windows" ]]; then
+    image="$snapshot/scripts/migration/rust-builder/native-windows"
+    [[ -f "$image/Dockerfile" && ! -L "$image/Dockerfile" ]] || die "native Dockerfile отсутствует в source snapshot"
+fi
 cpu="${AW_TBUILD_CPU:-2}"
 ram="${AW_TBUILD_RAM:-8g}"
 jobs="${AW_TBUILD_JOBS:-1}"
@@ -194,8 +204,10 @@ sudo -n -E tbuild exec "$image" \
     --env CARGO_HOME=/cache/activitywatch/cargo-home \
     --env "AW_RUST_TOOLCHAIN=$toolchain" \
     --env "AW_CARGO_DEBUG_INFO=$debug_info" \
+    --env "AW_CARGO_BUILD_JOBS=$jobs" \
     --env "AW_BUILD_SOURCE_REVISION=$root_commit" \
     --env "AW_BUILD_SOURCE_HASH=$snapshot_sha256" \
+    "${target_args[@]}" \
     -- bash scripts/migration/cargo-cache.sh "$workspace" -- "$@"
 status=$?
 set -e

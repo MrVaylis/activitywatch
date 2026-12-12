@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { sha256 as digest, verifyPortableArtifact, verifyReleaseManifest } from "./release_identity.mjs";
 
 const [engine, screenshot] = process.argv.slice(2);
 const { AW_PLAYWRIGHT, AW_CHROMIUM } = process.env;
@@ -16,6 +17,19 @@ assert.ok(
   "Set AW_PLAYWRIGHT, AW_CHROMIUM and pass the aw-engine binary",
 );
 const { chromium } = await import(pathToFileURL(resolve(AW_PLAYWRIGHT)).href);
+const evidencePath = process.env.AW_TEST_RELEASE_EVIDENCE;
+const manifestPath = process.env.AW_TEST_RELEASE_MANIFEST;
+const signaturePath = process.env.AW_TEST_RELEASE_SIGNATURE;
+const publicKeyPath = process.env.AW_TEST_RELEASE_PUBLIC_KEY;
+const expectedKey = process.env.AW_TEST_RELEASE_KEY_SHA256;
+const releaseInputs = [evidencePath, manifestPath, signaturePath, publicKeyPath, expectedKey];
+assert.ok(releaseInputs.every(Boolean) || releaseInputs.every((value) => value === undefined), "Provide all five release acceptance inputs, or none");
+const approvedManifest = manifestPath
+  ? verifyReleaseManifest(await readFile(resolve(manifestPath)), await readFile(resolve(signaturePath)),
+      await readFile(resolve(publicKeyPath)), expectedKey)
+  : null;
+const approvedEngine = approvedManifest ? await readFile(resolve(engine)) : null;
+if (approvedEngine) verifyPortableArtifact(approvedManifest, "aw-engine.exe", approvedEngine);
 
 const probe = createServer();
 probe.listen(0, "127.0.0.1");
@@ -26,16 +40,31 @@ await new Promise((done, reject) =>
 );
 
 const profile = await mkdtemp(join(tmpdir(), "aw-native-smoke-"));
+let executable = resolve(engine);
+if (approvedEngine) {
+  // Запускаем копию именно проверенных байтов, а не заново открытый исходный путь.
+  executable = join(profile, "aw-engine.exe");
+  try {
+    await writeFile(executable, approvedEngine, { flag: "wx", mode: 0o700 });
+    verifyPortableArtifact(approvedManifest, "aw-engine.exe", await readFile(executable));
+  } catch (error) {
+    await rm(profile, { recursive: true, force: true });
+    throw error;
+  }
+}
 const durable = process.env.AW_TEST_NATIVE_DURABLE === "1";
 const origin = `http://127.0.0.1:${port}`;
 const commandEnv = Object.fromEntries(
-  Object.entries(process.env).filter(([key]) => !key.startsWith("AW_")),
+  Object.entries(process.env).filter(([key]) => !/^AW_/i.test(key)),
 );
-const server = spawn(resolve(engine), [], {
+const server = spawn(executable, [], {
   cwd: profile,
   env: {
     ...commandEnv,
     HOME: profile,
+    USERPROFILE: profile,
+    APPDATA: join(profile, "roaming"),
+    LOCALAPPDATA: join(profile, "local"),
     XDG_CONFIG_HOME: join(profile, "config"),
     XDG_DATA_HOME: join(profile, "data"),
     XDG_CACHE_HOME: join(profile, "cache"),
@@ -107,12 +136,22 @@ try {
   const health = await fetchPath("/api/v1/health");
   assert.equal(health.status, 200);
   assert.equal((await health.json()).api_version, "v1");
+  const infoResponse = await fetchPath("/api/v1/info");
+  assert.equal(infoResponse.status, 200);
+  const engineInfo = await infoResponse.json();
+  assert.equal(engineInfo.api_version, "v1");
+  assert.equal(engineInfo.mode, durable ? "durable" : "synthetic");
+  assert.equal(engineInfo.durable_writes, durable);
+  const identity = engineInfo.profile_id;
+  const boundApi = "/api/v1/profile-bound";
 
   if (durable) {
-    const bucket = "/api/v1/buckets/aw-engine.synthetic";
+    assert.match(identity, /^[a-f0-9]{32}$/);
+    const bucket = `${boundApi}/buckets/aw-engine.synthetic`;
+    const headers = { "Content-Type": "application/json", "X-AW-Profile-Id": identity };
     const post = (path, body) => fetchPath(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(body),
     });
     assert.equal((await post(bucket, { type: "currentwindow", client: "smoke", hostname: "!local" })).status, 200);
@@ -129,7 +168,9 @@ try {
       assert.equal(result.durable, true);
       assert.equal(result.receipt.event_ids.length, batch.length);
     }
-    assert.equal((await (await fetchPath(`${bucket}/events/count`)).json()).count, 105);
+    assert.equal((await (await fetchPath(`${bucket}/events/count`, { headers })).json()).count, 105);
+  } else {
+    assert.equal(identity, null);
   }
 
   const patterns = JSON.parse(
@@ -204,7 +245,33 @@ try {
   await checkRevalidation("/favicon.svg", /image\/svg\+xml/);
   await checkRevalidation("/_app/version.json", /application\/json/);
   const version = await fetchPath("/_app/version.json");
-  assert.ok((await version.json()).version);
+  const versionBytes = Buffer.from(await version.arrayBuffer());
+  const webuiVersion = JSON.parse(versionBytes.toString("utf8")).version;
+  assert.ok(webuiVersion);
+  assert.equal(engineInfo.embedded_webui, true);
+  assert.equal(engineInfo.webui_build_id, webuiVersion);
+  if (evidencePath && approvedManifest) {
+    const evidenceBytes = await readFile(resolve(evidencePath));
+    const evidence = JSON.parse(evidenceBytes.toString("utf8"));
+    const manifest = approvedManifest;
+    assert.equal(evidence.schema, 4);
+    assert.equal(manifest.schema, 4);
+    assert.deepEqual(Object.keys(evidence.locks).sort(), ["Cargo.lock", "webui/bun.lock"]);
+    assert.equal(manifest.version, evidence.version);
+    assert.equal(manifest.revision, evidence.revision);
+    assert.equal(manifest.source_snapshot_sha256, evidence.source_snapshot_sha256);
+    assert.match(evidence.native_graph_sha256, /^[0-9a-f]{64}$/);
+    assert.equal(manifest.native_graph_sha256, evidence.native_graph_sha256);
+    assert.equal(manifest.files["native-build-evidence.json"].sha256, digest(evidenceBytes));
+    assert.deepEqual(manifest.webui, evidence.webui);
+    const productVersion = evidence.version.replace(/^v/, "");
+    assert.equal(engineInfo.product_version, productVersion);
+    assert.equal(webuiVersion, `aw-native:${productVersion}:${evidence.revision}:${evidence.source_snapshot_sha256}`);
+    assert.equal(evidence.webui.build_id, webuiVersion);
+    assert.equal(evidence.webui.version_manifest_sha256, digest(versionBytes));
+    assert.deepEqual(versionBytes, Buffer.from(evidence.webui.version_manifest, "utf8"));
+    console.log("Release identity: HTTP info, embedded manifest bytes, approved evidence and verified-manifest metadata agree");
+  }
   console.log(
     `HTTP smoke: ${routes.length} UI routes, v1, cache validators, HEAD, routing failures and Host/Origin checks`,
   );
@@ -235,57 +302,61 @@ try {
   await page.getByRole("heading", { name: "Query Explorer" }).waitFor();
   assert.equal((await page.reload()).status(), 200);
   await page.getByRole("heading", { name: "Query Explorer" }).waitFor();
-  const query = page.getByRole("textbox", { name: "Query DSL" });
-  const execute = page.getByRole("button", { name: "Выполнить" });
-  await page.getByLabel("Начало (UTC)").fill("2025-01-01");
-  await page.getByLabel("Конец включительно (UTC)").fill("2025-01-01");
+  const execute = page.getByRole("button", { name: "Выполнить", exact: true });
+  const preview = page.locator('pre:not([aria-hidden="true"])');
+  const timeperiods = ["2025-01-01T00:00:00.000Z/2025-01-01T23:59:59.999999999Z"];
   const code = [
     'events = query_bucket("aw-engine.synthetic");',
     "RETURN = events;",
   ];
-  await query.fill(code.join("\n"));
-  const [info, result] = await Promise.all([
-    page.waitForResponse(
-      (response) => response.url() === origin + "/api/v1/info",
-    ),
-    page.waitForResponse(
-      (response) => response.url() === origin + "/api/v1/query",
-    ),
-    execute.click(),
-  ]);
-  assert.equal(info.status(), 200);
-  assert.equal((await info.json()).mode, durable ? "durable" : "synthetic");
-  assert.equal(result.status(), 200);
-  assert.equal(result.request().method(), "POST");
-  assert.deepEqual(result.request().postDataJSON(), {
-    timeperiods: ["2025-01-01T00:00:00.000Z/2025-01-02T00:00:00.000Z"],
-    query: code,
-  });
-  const { results } = await result.json();
   if (durable) {
+    const query = page.getByRole("textbox", { name: "Query DSL" });
+    await page.getByLabel("Начало (UTC)").fill("2025-01-01");
+    await page.getByLabel("Конец включительно (UTC)").fill("2025-01-01");
+    async function runQuery(lines, status) {
+      await query.fill(lines.join("\n"));
+      const [info, result] = await Promise.all([
+        page.waitForResponse(origin + "/api/v1/info"),
+        page.waitForResponse(origin + boundApi + "/query"),
+        execute.click(),
+      ]);
+      assert.equal(info.status(), 200);
+      assert.equal((await info.json()).profile_id, identity);
+      assert.equal(result.status(), status);
+      assert.equal(result.request().method(), "POST");
+      assert.equal(result.request().headers()["x-aw-profile-id"], identity);
+      assert.deepEqual(result.request().postDataJSON(), { timeperiods, query: lines });
+      return result.json();
+    }
+    const { results } = await runQuery(code, 200);
     assert.equal(results[0].length, 105);
     assert.ok(results[0].every((event) => event.data.app === "durable-smoke"));
+    await preview.waitFor();
+    assert.deepEqual(JSON.parse(await preview.textContent()), results);
+    if (screenshot) await page.screenshot({ path: screenshot, fullPage: true });
+
+    const invalid = await runQuery([")"], 422);
+    assert.equal(invalid.error.code, "invalid_query");
+    await page.getByRole("alert").filter({ hasText: "invalid_query" }).waitFor();
   } else {
+    // У synthetic нет привязки к профилю. В UI проверяем отказ, а сам DSL через API.
+    await page.getByRole("alert").filter({ hasText: "Query Explorer недоступен в режиме synthetic" }).waitFor();
+    assert.ok(await execute.isDisabled());
+    if (screenshot) await page.screenshot({ path: screenshot, fullPage: true });
+    const queryRequest = (query) => ({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ timeperiods, query }),
+    });
+    const response = await fetchPath("/api/v1/query", queryRequest(code));
+    assert.equal(response.status, 200);
+    const { results } = await response.json();
     assert.deepEqual(results[0].map((event) => event.data.app).sort(), [
       "synthetic-browser",
       "synthetic-editor",
     ]);
+    await checkError("/api/v1/query", 422, "invalid_query", queryRequest([")"]));
   }
-  const preview = page.locator("pre");
-  await preview.waitFor();
-  assert.deepEqual(JSON.parse(await preview.textContent()), results);
-  if (screenshot) await page.screenshot({ path: screenshot, fullPage: true });
-
-  await query.fill(")");
-  const [invalid] = await Promise.all([
-    page.waitForResponse(
-      (response) => response.url() === origin + "/api/v1/query",
-    ),
-    execute.click(),
-  ]);
-  assert.equal(invalid.status(), 422);
-  const alert = page.getByRole("alert").filter({ hasText: "invalid_query" });
-  await alert.waitFor();
   assert.equal(await preview.count(), 0);
   assert.deepEqual(pageErrors, []);
 
@@ -293,10 +364,13 @@ try {
     for (const route of ["/timeline?date=2025-01-01", "/activity/@all/day/2025-01-01/view/summary"]) {
       const cursorRequest = page.waitForResponse((response) => {
         const url = new URL(response.url());
-        return url.pathname === "/api/v1/buckets/aw-engine.synthetic/events" && url.searchParams.has("cursor");
+        return url.origin === origin && url.pathname === `${boundApi}/buckets/aw-engine.synthetic/events` &&
+          url.searchParams.has("cursor");
       });
       assert.equal((await page.goto(origin + route)).status(), 200);
-      assert.equal((await cursorRequest).status(), 200);
+      const cursorPage = await cursorRequest;
+      assert.equal(cursorPage.status(), 200);
+      assert.equal(cursorPage.request().headers()["x-aw-profile-id"], identity);
       await page.getByText("105 интервалов · UTC", { exact: true }).waitFor();
       await page.getByText("Durable synthetic event 0", { exact: true }).first().waitFor();
       assert.deepEqual(pageErrors, []);
@@ -324,11 +398,17 @@ try {
     await page.getByRole("button", { name: "Выключить уведомления" }).click();
     await page.getByText("Уведомления: выключены.", { exact: true }).waitFor();
     console.log("Durable notification setting: default off, explicit enable, reload, disable");
-    const identity = (await (await fetchPath("/api/v1/info")).json()).profile_id;
-    await page.addInitScript((profileId) => Object.defineProperty(globalThis, "__AW_NATIVE_PROFILE_ID", { value: profileId }), identity);
-    const bound = page.waitForResponse((response) => response.url().startsWith(origin + "/api/v1/profile-bound/buckets") && response.request().headers()["x-aw-profile-id"] === identity);
+    const productVersion = engineInfo.product_version;
+    assert.ok(productVersion);
+    await page.addInitScript(({ profileId, version }) => {
+      Object.defineProperty(globalThis, "__AW_NATIVE_PROFILE_ID", { value: profileId });
+      Object.defineProperty(globalThis, "__AW_NATIVE_PRODUCT_VERSION", { value: version });
+    }, { profileId: identity, version: productVersion });
+    const bound = page.waitForResponse((response) => response.url().startsWith(origin + "/api/v1/version-bound/buckets") && response.request().headers()["x-aw-profile-id"] === identity && response.request().headers()["x-aw-product-version"] === productVersion);
     assert.equal((await page.goto(origin + "/timeline?date=2025-01-01")).status(), 200);
-    assert.equal((await bound).status(), 200);
+    const boundResponse = await bound;
+    assert.equal(boundResponse.status(), 200);
+    assert.equal(boundResponse.headers()["x-aw-product-version"], productVersion);
     await page.getByText("105 интервалов · UTC", { exact: true }).waitFor();
     assert.deepEqual(pageErrors, []);
     console.log("Desktop profile-binding script: browser requests use pinned v1 routes");
@@ -350,7 +430,9 @@ try {
     await response.arrayBuffer();
   }
   console.log(
-    `Chromium ${browser.version()}: direct /query and reload, v1 ${durable ? "durable" : "synthetic"} events in UI, invalid DSL feedback`,
+    `Chromium ${browser.version()}: direct /query and reload, ${durable
+      ? "profile-bound events and invalid DSL feedback in UI"
+      : "synthetic UI disabled, events and invalid DSL checked via HTTP"}`,
   );
 } catch (error) {
   if (page && !page.isClosed()) {

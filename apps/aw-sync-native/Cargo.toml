@@ -1,0 +1,30 @@
+[package]
+name = "aw-sync-native"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "aw-sync-native"
+path = "src/main.rs"
+required-features = ["local-sync"]
+
+[features]
+local-sync = ["dep:aw-client-rust", "dep:aw-models", "dep:chrono", "dep:clap", "dep:serde", "dep:serde_json", "dep:sha2", "dep:windows-sys"]
+
+[dependencies]
+aw-client-rust = { workspace = true, optional = true }
+aw-models = { workspace = true, optional = true }
+chrono = { version = "0.4", features = ["serde"], optional = true }
+clap = { version = "4.1", features = ["derive"], optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

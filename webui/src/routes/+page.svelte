@@ -8,7 +8,7 @@
       savedLandingPage?.startsWith('/') && !savedLandingPage.startsWith('//')
         ? savedLandingPage
         : '/home';
-    void goto(target, { replace: true });
+    void goto(target, { replaceState: true });
   });
 </script>
 

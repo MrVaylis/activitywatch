@@ -8,8 +8,44 @@
 # We recommend creating and activating a Python virtualenv before building.
 # Instructions on how to do this can be found in the guide linked above.
 .PHONY: build install test test-query-parity clean clean_all update-submodules sync-tauri-server screenshots
+.PHONY: native-windows native-research-windows native-sync-windows native-notify-windows native-tauri-windows
 
 SHELL := /usr/bin/env bash
+
+# Ручная сборка native Windows x64 на trust-test в отдельном source snapshot.
+# VERSION должен задаваться явно для одинаковой идентичности всех артефактов.
+unexport AW_NATIVE_VERSION
+native-windows: private override export AW_NATIVE_BUILD_VERSION := $(value AW_NATIVE_VERSION)
+native-windows:
+	@test -n "$$AW_NATIVE_BUILD_VERSION" || { echo 'AW_NATIVE_VERSION is required' >&2; exit 2; }
+	AW_TBUILD_TARGET=x86_64-pc-windows-gnu AW_TBUILD_IMAGE="$(CURDIR)/scripts/migration/rust-builder/native-windows" bash scripts/migration/build-trust-test.sh root -- bash scripts/migration/build-native-windows.sh "$$AW_NATIVE_BUILD_VERSION" 1.4.2 v22.17.0
+
+# Отдельный профиль и идентификатор установщика Research Edition.
+native-research-windows: private override export AW_NATIVE_BUILD_VERSION := $(value AW_NATIVE_VERSION)
+native-research-windows:
+	@test -n "$$AW_NATIVE_BUILD_VERSION" || { echo 'AW_NATIVE_VERSION is required' >&2; exit 2; }
+	AW_TBUILD_TARGET=x86_64-pc-windows-gnu AW_TBUILD_IMAGE="$(CURDIR)/scripts/migration/rust-builder/native-windows" bash scripts/migration/build-trust-test.sh root -- bash scripts/migration/build-native-windows.sh "$$AW_NATIVE_BUILD_VERSION" 1.4.2 v22.17.0 research
+
+# Отдельный кандидат опционального инструмента; не часть standard installer.
+native-sync-windows: private override export AW_NATIVE_BUILD_VERSION := $(value AW_NATIVE_VERSION)
+native-sync-windows:
+	@test -n "$$AW_NATIVE_BUILD_VERSION" || { echo 'AW_NATIVE_VERSION is required' >&2; exit 2; }
+	AW_TBUILD_TARGET=x86_64-pc-windows-gnu AW_TBUILD_IMAGE="$(CURDIR)/scripts/migration/rust-builder/native-windows" bash scripts/migration/build-trust-test.sh root -- bash scripts/migration/build-native-sync-windows.sh "$$AW_NATIVE_BUILD_VERSION"
+
+native-notify-windows: private override export AW_NATIVE_BUILD_VERSION := $(value AW_NATIVE_VERSION)
+native-notify-windows:
+	@test -n "$$AW_NATIVE_BUILD_VERSION" || { echo 'AW_NATIVE_VERSION is required' >&2; exit 2; }
+	AW_TBUILD_TARGET=x86_64-pc-windows-gnu AW_TBUILD_IMAGE="$(CURDIR)/scripts/migration/rust-builder/native-windows" bash scripts/migration/build-trust-test.sh root -- bash scripts/migration/build-native-sync-windows.sh "$$AW_NATIVE_BUILD_VERSION" notify
+
+native-tauri-windows: private override export AW_NATIVE_BUILD_VERSION := $(value AW_NATIVE_VERSION)
+native-tauri-windows:
+	@test -n "$$AW_NATIVE_BUILD_VERSION" || { echo 'AW_NATIVE_VERSION is required' >&2; exit 2; }
+	AW_TBUILD_TARGET=x86_64-pc-windows-gnu AW_TBUILD_IMAGE="$(CURDIR)/scripts/migration/rust-builder/native-windows" bash scripts/migration/build-trust-test.sh root -- bash scripts/migration/build-native-sync-windows.sh "$$AW_NATIVE_BUILD_VERSION" tauri
+
+SYNC_BINARY = $(or $(AW_CARGO_SERVER_RUST_TARGET_DIR),$(CARGO_TARGET_DIR),aw-server-rust/target)/$(if $(CARGO_BUILD_TARGET),$(CARGO_BUILD_TARGET)/)$(targetdir)/aw-sync
+NOTIFY_BINARY = $(or $(AW_CARGO_NOTIFY_TARGET_DIR),$(CARGO_TARGET_DIR),aw-notify/target)/$(if $(CARGO_BUILD_TARGET),$(CARGO_BUILD_TARGET)/)$(targetdir)/aw-notify
+AWATCHER_BINARY = $(or $(AW_CARGO_AWATCHER_TARGET_DIR),$(CARGO_TARGET_DIR),awatcher/target)/$(if $(CARGO_BUILD_TARGET),$(CARGO_BUILD_TARGET)/)$(targetdir)/awatcher
+.DEFAULT_GOAL := build
 
 OS := $(shell uname -s)
 
@@ -121,26 +157,26 @@ build: aw-core/.git
 			if [ "$(OS)" = "Linux" ]; then \
 				echo "Staging bundled modules into aw-tauri/src-tauri/modules/"; \
 				mkdir -p aw-tauri/src-tauri/modules || exit 1; \
-				if [ -f "aw-server-rust/target/$(targetdir)/aw-sync" ]; then \
-					cp aw-server-rust/target/$(targetdir)/aw-sync aw-tauri/src-tauri/modules/aw-sync || exit 1; \
+				if [ -f "$(SYNC_BINARY)" ]; then \
+					cp "$(SYNC_BINARY)" aw-tauri/src-tauri/modules/aw-sync || exit 1; \
 					chmod +x aw-tauri/src-tauri/modules/aw-sync || exit 1; \
 				elif [ "$(SKIP_SERVER_RUST)" != "true" ]; then \
-					echo "Error: aw-sync binary not found at aw-server-rust/target/$(targetdir)/aw-sync" >&2; \
+					echo "Error: aw-sync binary not found at $(SYNC_BINARY)" >&2; \
 					exit 1; \
 				fi; \
-				if [ -f "awatcher/target/$(targetdir)/awatcher" ]; then \
-					cp awatcher/target/$(targetdir)/awatcher aw-tauri/src-tauri/modules/aw-awatcher || exit 1; \
+				if [ -f "$(AWATCHER_BINARY)" ]; then \
+					cp "$(AWATCHER_BINARY)" aw-tauri/src-tauri/modules/aw-awatcher || exit 1; \
 					chmod +x aw-tauri/src-tauri/modules/aw-awatcher || exit 1; \
 				elif [ "$(SKIP_SERVER_RUST)" != "true" ]; then \
-					echo "Error: awatcher binary not found at awatcher/target/$(targetdir)/awatcher" >&2; \
+					echo "Error: awatcher binary not found at $(AWATCHER_BINARY)" >&2; \
 					exit 1; \
 				fi; \
 				if [ "$(AW_EXTRAS)" = "true" ]; then \
-					if [ -f "aw-notify/target/$(targetdir)/aw-notify" ]; then \
-						cp aw-notify/target/$(targetdir)/aw-notify aw-tauri/src-tauri/modules/aw-notify || exit 1; \
+					if [ -f "$(NOTIFY_BINARY)" ]; then \
+						cp "$(NOTIFY_BINARY)" aw-tauri/src-tauri/modules/aw-notify || exit 1; \
 						chmod +x aw-tauri/src-tauri/modules/aw-notify || exit 1; \
 					else \
-						echo "Error: aw-notify binary not found at aw-notify/target/$(targetdir)/aw-notify" >&2; \
+						echo "Error: aw-notify binary not found at $(NOTIFY_BINARY)" >&2; \
 						exit 1; \
 					fi; \
 				fi; \
@@ -309,7 +345,7 @@ package:
 ifeq ($(TAURI_BUILD),true)
 # Copy aw-sync binary for Tauri builds
 	mkdir -p dist/activitywatch/aw-server-rust
-	cp aw-server-rust/target/$(targetdir)/aw-sync dist/activitywatch/aw-server-rust/aw-sync
+	cp "$(SYNC_BINARY)" dist/activitywatch/aw-server-rust/aw-sync
 else
 # Move aw-qt to the root of the dist folder
 # Rename first to avoid cp conflict: the aw-qt binary inside the dir has the
@@ -324,11 +360,11 @@ ifneq ($(SKIP_SERVER_RUST),true)
 # modules by scanning its own directory for executables named aw-*, so the
 # binary has to sit at the top level as `aw-awatcher`. Fail closed: a Linux
 # bundle without it silently records nothing on Wayland.
-	@test -x awatcher/target/$(targetdir)/awatcher || { \
-		echo "Error: awatcher binary not found at awatcher/target/$(targetdir)/awatcher (required for Wayland support in the Linux bundle)" >&2; \
+	@test -x "$(AWATCHER_BINARY)" || { \
+		echo "Error: awatcher binary not found at $(AWATCHER_BINARY) (required for Wayland support in the Linux bundle)" >&2; \
 		exit 1; \
 	}
-	cp awatcher/target/$(targetdir)/awatcher dist/activitywatch/aw-awatcher
+	cp "$(AWATCHER_BINARY)" dist/activitywatch/aw-awatcher
 	chmod +x dist/activitywatch/aw-awatcher
 endif
 endif

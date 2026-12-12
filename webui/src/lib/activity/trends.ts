@@ -1,5 +1,6 @@
 import type { BucketMetadata } from '../api/types';
-import type { Dataset } from './dataset';
+import type { M6Dataset } from './m6-dataset';
+import { resolveOverlap } from './m6-model';
 import { eventRows, parseDate, selectRows, type EventRow } from './model';
 
 export const trendPeriods = [7, 30, 90] as const;
@@ -31,7 +32,7 @@ export function trendDevices(buckets: Record<string, BucketMetadata>, requestedH
         .map((bucket) => bucket.hostname),
     ),
   ];
-  const knownHost = requestedHost !== undefined && hosts.includes(requestedHost);
+  const knownHost = requestedHost === '@all' || (requestedHost !== undefined && hosts.includes(requestedHost));
   return {
     hosts,
     host: knownHost ? requestedHost : hosts.at(0),
@@ -39,12 +40,16 @@ export function trendDevices(buckets: Record<string, BucketMetadata>, requestedH
   };
 }
 
-export function trendRows(dataset: Dataset, range: TrendRange, host: string): EventRow[] {
-  return selectRows(eventRows(dataset.buckets, dataset.events, range), {
-    host,
-    windowsOnly: true,
-    excludeAfk: true,
+export function trendRows(
+  dataset: Pick<M6Dataset, 'buckets' | 'events'> & Partial<Pick<M6Dataset, 'categories' | 'hostOrder'>>,
+  range: TrendRange,
+  host: string,
+): EventRow[] {
+  const rows = selectRows(eventRows(dataset.buckets, dataset.events, range, dataset.categories), {
+    host: host === '@all' ? undefined : host, windowsOnly: true, excludeAfk: true,
   });
+  const hosts = trendDevices(dataset.buckets).hosts.sort();
+  return resolveOverlap(rows, [...new Set([...(dataset.hostOrder ?? []), ...hosts])]);
 }
 
 export function groupTrendRows(rows: EventRow[], range: TrendRange, grouping: TrendGrouping) {

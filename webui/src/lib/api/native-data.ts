@@ -20,6 +20,17 @@ export function requireNativeEnvelope(value: unknown, expected?: NativeMode): Re
 
 const MAX_EVENTS = 20_000;
 const MAX_DATA_CHARS = 16 * 1024 * 1024;
+const MAX_I64 = 9223372036854775807n;
+
+export function validNativeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= MAX_I64;
+}
+export function validNativeDuration(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:0|[1-9]\d{0,18})$/.test(value) && BigInt(value) <= MAX_I64;
+}
+export function validNativeProfile(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+}
 
 function abortIfNeeded(signal: AbortSignal): void {
   if (signal.aborted) throw new RequestSupersededError();
@@ -46,29 +57,74 @@ function decodeBucket(id: string, value: unknown): BucketMetadata {
   } as BucketMetadata;
 }
 
-function decodeEvent(value: unknown): ActivityEvent {
+function decodeEvent(value: unknown, profileId?: string): ActivityEvent {
   if (!validObject(value) || typeof value.timestamp !== 'string' ||
       !Number.isFinite(Date.parse(value.timestamp)) || typeof value.duration !== 'number' ||
       !Number.isFinite(value.duration) || value.duration < 0 || !validObject(value.data) ||
-      !(typeof value.id === 'string' || (typeof value.id === 'number' && Number.isSafeInteger(value.id)))) {
+      !validNativeId(value.id_str) || !validNativeDuration(value.duration_ns) ||
+      !((typeof value.id === 'number' && Number.isInteger(value.id) && value.id === Number(value.id_str)) || value.id === value.id_str) ||
+      Math.abs(value.duration - Number(value.duration_ns) / 1e9) > Math.max(1, value.duration) * Number.EPSILON) {
     throw invalidResponse();
   }
-  return value as unknown as ActivityEvent;
+  return { ...value, id: value.id_str, profile_id: profileId } as unknown as ActivityEvent;
 }
 
 /** Read-only доступ к явно выбранному engine через тот же origin. */
 export class NativeReadClient {
-  constructor(private readonly transport: ApiTransport = new HttpApiTransport()) {}
+  constructor(private readonly transport: ApiTransport = new HttpApiTransport(), private readonly binding?: { mode: NativeMode; profileId?: string }) {}
+
+  get profileId(): string | undefined { return this.binding?.profileId; }
+  get mode(): NativeMode | undefined { return this.binding?.mode; }
+
+  async exportJson(signal: AbortSignal, research: boolean, bucket?: string): Promise<string> {
+    if (!this.profileId || this.mode !== 'durable') throw invalidResponse();
+    if (bucket !== undefined && (!bucket || /[/\\]/.test(bucket) || bucket === '.' || bucket === '..'))
+      throw invalidResponse();
+    const prefix = bucket === undefined ? '' : `buckets/${encodeURIComponent(bucket)}/`;
+    const result = await this.transport.request<unknown>({
+      method: 'GET', path: `/v1/profile-bound/${prefix}export`, profileId: this.profileId,
+      signal, exportFormat: research ? 'research-json' : 'native-json',
+    });
+    if (typeof result !== 'string' || !result.trim()) throw invalidResponse();
+    return result;
+  }
+
+  private validateIdentity(result: Record<string, unknown> & { mode: NativeMode }) {
+    if (result.mode === 'durable') {
+      if (!validNativeProfile(result.profile_id) || result.durable_writes !== true) throw invalidResponse();
+      return result.profile_id;
+    }
+    if (result.profile_id != null || result.durable_writes === true) throw invalidResponse();
+    return undefined;
+  }
+
+  async bind(signal: AbortSignal, expectedProfile?: string, expectedMode?: NativeMode): Promise<NativeReadClient> {
+    if (this.binding) {
+      if (expectedProfile !== undefined && expectedProfile !== this.profileId) throw new ApiError(409, 'Профиль изменился.');
+      if (expectedMode !== undefined && expectedMode !== this.mode) throw new ApiError(409, 'Режим источника изменился.');
+      return this;
+    }
+    const info = await this.get('/v1/info', signal);
+    const profileId = this.validateIdentity(info);
+    if (expectedProfile !== undefined && expectedProfile !== profileId) throw new ApiError(409, 'Профиль изменился.');
+    if (expectedMode !== undefined && expectedMode !== info.mode) throw new ApiError(409, 'Режим источника изменился.');
+    return new NativeReadClient(this.transport, { mode: info.mode, profileId });
+  }
 
   private async get(path: string, signal: AbortSignal, mode?: NativeMode) {
     abortIfNeeded(signal);
-    const result = await this.transport.request<unknown>({ method: 'GET', path, signal });
+    const profileId = this.profileId;
+    const boundPath = profileId ? `/v1/profile-bound/${path.slice('/v1/'.length)}` : path;
+    const result = await this.transport.request<unknown>({ method: 'GET', path: boundPath, signal, profileId });
     abortIfNeeded(signal);
-    return requireNativeEnvelope(result, mode);
+    const envelope = requireNativeEnvelope(result, this.binding?.mode ?? mode);
+    if (profileId && envelope.profile_id !== undefined && envelope.profile_id !== profileId) throw invalidResponse();
+    return envelope;
   }
 
   async getInfo(signal = new AbortController().signal): Promise<ServerInfo> {
     const result = await this.get('/v1/info', signal);
+    this.validateIdentity(result);
     if (!validObject(result.server) || typeof result.server.version !== 'string' ||
         typeof result.server.hostname !== 'string' || typeof result.server.testing !== 'boolean') {
       throw invalidResponse();
@@ -77,12 +133,14 @@ export class NativeReadClient {
   }
 
   async getBuckets(signal = new AbortController().signal): Promise<Record<string, BucketMetadata>> {
+    if (!this.binding) return (await this.bind(signal)).getBuckets(signal);
     const result = await this.get('/v1/buckets', signal);
     if (!validObject(result.buckets)) throw invalidResponse();
     return Object.fromEntries(Object.entries(result.buckets).map(([id, value]) => [id, decodeBucket(id, value)]));
   }
 
   async getEvents(bucketId: string, range: EventRange = {}, signal = new AbortController().signal): Promise<ActivityEvent[]> {
+    if (!this.binding) return (await this.bind(signal)).getEvents(bucketId, range, signal);
     const path = `/v1/buckets/${encodeURIComponent(bucketId)}/events`;
     if (range.limit !== undefined && (!Number.isSafeInteger(range.limit) || range.limit < 0)) {
       throw new ApiError(400, 'Некорректный limit');
@@ -105,7 +163,7 @@ export class NativeReadClient {
       mode = result.mode;
       if (!Array.isArray(result.events) || result.events.length > limit ||
           !(result.next_cursor === null || typeof result.next_cursor === 'string')) throw invalidResponse();
-      const page = result.events.map(decodeEvent);
+      const page = result.events.map((event) => decodeEvent(event, this.profileId));
       for (const event of page) {
         const id = String(event.id);
         if (ids.has(id)) throw new ApiError(409, 'Данные изменились во время чтения. Повторите запрос.');

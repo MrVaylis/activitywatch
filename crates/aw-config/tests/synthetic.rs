@@ -75,6 +75,147 @@ fn absent_default_file_preserves_upstream_without_creating_directories() {
 }
 
 #[test]
+fn native_runtime_resolves_separate_modules_without_creating_data() {
+    let f = Fixture::new();
+    let result = resolve_native_runtime(&f.defaults, &Environment::default(), "testing").unwrap();
+    assert_eq!(result.testing_layout(), Some(TestingLayout::Isolated));
+    for module in ["aw-engine", "aw-agent", "aw-notify", "aw-sync"] {
+        assert_eq!(
+            result.module(module, Category::Data).unwrap().path(),
+            f.path("data/activitywatch_native/profiles/testing/data")
+                .join(module)
+        );
+    }
+    assert!(result.module("aw-server-rust", Category::Data).is_none());
+    assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn native_default_does_not_inherit_legacy_paths_or_module_state() {
+    let f = Fixture::new();
+    f.config(Paths {
+        root: Some(f.path("legacy-relocated")),
+        ..Default::default()
+    });
+    let native = resolve_native_runtime(&f.defaults, &Environment::default(), "default").unwrap();
+    assert_eq!(
+        native.discovery_file(),
+        f.path("config/activitywatch_native/paths.toml")
+    );
+    assert_eq!(
+        native.module("aw-notify", Category::Data).unwrap().path(),
+        f.path("data/activitywatch_native/profiles/default/data/aw-notify")
+    );
+    assert_eq!(
+        native.module("aw-sync", Category::Config).unwrap().path(),
+        f.path("config/activitywatch_native/profiles/default/config/aw-sync")
+    );
+    let env = Environment {
+        paths: Paths {
+            data: Some(f.path("data/activitywatch")),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        resolve_native_runtime(&f.defaults, &env, "default"),
+        Err(Error::PathConflict(_))
+    ));
+}
+
+#[test]
+fn native_runtime_ignores_unusable_roaming_but_checks_selected_directories() {
+    let f = Fixture::new();
+    let roaming = f.path("roaming");
+    fs::write(&roaming, b"not a directory").unwrap();
+    let defaults = DesktopDefaults::windows(f.path("local")).with_legacy_data_base(roaming);
+    let env = Environment::default();
+    resolve_native_runtime(&defaults, &env, "activitywatch-study").unwrap();
+    let native = resolve_native_runtime(&defaults, &env, "research").unwrap();
+    let agent = native.module("aw-agent", Category::Data).unwrap().path();
+    assert_eq!(
+        agent,
+        f.path("local/activitywatch_native/profiles/research/data/aw-agent")
+    );
+    assert!(!f.path("local").exists());
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    fs::write(agent, b"not a directory").unwrap();
+    assert!(matches!(
+        resolve_native_runtime(&defaults, &env, "research"),
+        Err(Error::WrongFileType)
+    ));
+}
+
+#[test]
+fn native_overrides_cannot_enter_roaming_legacy_namespaces() {
+    let f = Fixture::new();
+    let defaults =
+        DesktopDefaults::windows(f.path("local")).with_legacy_data_base(f.path("roaming"));
+    for name in ["activitywatch", "ActivityWatch-study"] {
+        let mut env = Environment::default();
+        env.paths.logs = Some(f.path("roaming").join(name).join("nested"));
+        assert!(matches!(
+            resolve_native_runtime(&defaults, &env, "research"),
+            Err(Error::PathConflict("native and legacy directories"))
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_runtime_rejects_both_directions_of_a_roaming_alias() {
+    let f = Fixture::new();
+    fs::create_dir(f.path("real")).unwrap();
+    std::os::unix::fs::symlink(f.path("real"), f.path("roaming")).unwrap();
+    let defaults =
+        DesktopDefaults::windows(f.path("local")).with_legacy_data_base(f.path("roaming"));
+    let mut env = Environment::default();
+    resolve_native_runtime(&defaults, &env, "default").unwrap();
+    env.paths.data = Some(f.path("roaming/activitywatch-study"));
+    assert!(matches!(
+        resolve_native_runtime(&defaults, &env, "default"),
+        Err(Error::RedirectedPath)
+    ));
+    env.paths.data = Some(f.path("real/activitywatch-study"));
+    assert!(matches!(
+        resolve_native_runtime(&defaults, &env, "default"),
+        Err(Error::PathConflict("native and legacy directories"))
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn unc_roaming_is_optional_only_for_native_local_paths() {
+    let f = Fixture::new();
+    let roaming = PathBuf::from(r"\\server\share\roaming");
+    let defaults = DesktopDefaults::windows(f.path("local")).with_legacy_data_base(roaming.clone());
+    let mut env = Environment::default();
+    resolve_native_runtime(&defaults, &env, "default").unwrap();
+    assert!(matches!(
+        resolve(&defaults, &env, &options("default")),
+        Err(Error::InvalidPath("legacy data base"))
+    ));
+    env.paths.config = Some(roaming);
+    assert!(matches!(
+        resolve_native_runtime(&defaults, &env, "default"),
+        Err(Error::InvalidPath(_))
+    ));
+}
+
+#[test]
+fn native_runtime_rejects_conflicting_profile_selection() {
+    let f = Fixture::new();
+    let env = Environment {
+        profile: Some("research".to_owned()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        resolve_native_runtime(&f.defaults, &env, "default"),
+        Err(Error::PathConflict(_))
+    ));
+}
+
+#[test]
 fn precedence_is_category_then_home_then_file_category_then_file_root_then_default() {
     let f = Fixture::new();
     f.config(Paths {

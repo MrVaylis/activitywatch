@@ -1,0 +1,19 @@
+[package]
+name = "aw-agent"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The native package compiles the same entry point as the standalone server
+# workspace, without moving that workspace or duplicating the CLI implementation.
+[[bin]]
+name = "aw-agent"
+path = "../../aw-server-rust/aw-client-rust/src/bin/aw-agent.rs"
+
+[dependencies]
+aw-client-rust = { workspace = true, features = ["agent"] }
+aw-models.workspace = true
+clap = { version = "4.1", features = ["derive", "env"] }
+serde_json.workspace = true

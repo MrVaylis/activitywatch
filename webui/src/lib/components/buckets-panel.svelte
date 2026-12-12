@@ -5,9 +5,12 @@
   import { loadDataset } from '#lib/activity/dataset.ts';
   import { bucketExport, formatTimestamp } from '#lib/activity/model.ts';
   import { downloadFixture } from '#lib/activity/download.ts';
+  import { researchEdition } from '#lib/activity/research.ts';
+  import { NativeReadClient } from '#lib/api/native-data.ts';
   import Button from '#lib/components/ui/button.svelte';
   import Card from '#lib/components/ui/card.svelte';
   import Badge from '#lib/components/ui/badge.svelte';
+  import M6Import from './m6-import.svelte';
 
   const request = new RequestState<Record<string, BucketMetadata>>();
   let groups = $derived.by(() => {
@@ -22,14 +25,22 @@
   let exporting = $state(false);
   let exportError = $state('');
   let controller: AbortController | null = null;
+  let bound = $state.raw<NativeReadClient | undefined>(undefined);
+
+  async function loadBuckets(signal: AbortSignal) {
+    const client = api instanceof NativeReadClient ? await api.bind(signal) : undefined;
+    const buckets = await (client ?? api).getBuckets(signal);
+    if (!signal.aborted) bound = client;
+    return buckets;
+  }
 
   function reload(): void {
     api.invalidateData();
-    void request.load((signal) => api.getBuckets(signal));
+    void request.load(loadBuckets);
   }
 
   onMount(() => {
-    void request.load((signal) => api.getBuckets(signal));
+    void request.load(loadBuckets);
     return () => {
       request.cancel();
       controller?.abort();
@@ -43,7 +54,13 @@
     exporting = true;
     exportError = '';
     try {
-      const data = await loadDataset(api, {}, operation.signal);
+      if (bound?.mode === 'durable') {
+        const content = await bound.exportJson(operation.signal, researchEdition);
+        if (!operation.signal.aborted) downloadFixture('activitywatch-buckets.json', content, 'application/json');
+        return;
+      }
+      if (researchEdition) throw new Error('Для экспорта необходим исследовательский профиль.');
+      const data = await loadDataset(api, {}, operation.signal, undefined, undefined, bound?.profileId, bound?.mode);
       if (!operation.signal.aborted)
         downloadFixture(
           `${nativeMode ? 'activitywatch' : 'fixture'}-buckets.json`,
@@ -77,7 +94,16 @@
       >
     </div>
   </div>
-  {#if exportError}<p role="alert" class="text-sm text-red-600 dark:text-red-400">{exportError}</p>{/if}
+  {#if exportError}<p role="alert" class="text-sm text-red-600 dark:text-red-400">
+      {exportError}
+    </p>{/if}
+  {#if !nativeMode || bound?.profileId}
+    {#key bound?.profileId}
+      <M6Import onImported={reload} profileId={bound?.profileId} ready={request.status === 'success'} />
+    {/key}
+  {:else if request.status === 'success'}
+    <p role="status" class="text-sm">Для импорта выберите профиль с поддержкой записи.</p>
+  {/if}
   {#if request.status === 'loading' || request.status === 'idle'}<Card
       class="p-5 text-sm"
       role="status">Загрузка источников…</Card
@@ -86,7 +112,9 @@
       ><p role="alert" class="text-sm text-red-600 dark:text-red-400">{request.error}</p>
       <Button variant="outline" onclick={reload}>Повторить</Button></Card
     >
-  {:else if groups.length === 0}<Card class="p-6 text-sm" role="status">Источников данных пока нет.</Card>
+  {:else if groups.length === 0}<Card class="p-6 text-sm" role="status"
+      >Источников данных пока нет.</Card
+    >
   {:else}
     {#each groups as [host, buckets] (host)}
       <Card class="overflow-hidden"

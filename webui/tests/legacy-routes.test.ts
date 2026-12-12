@@ -28,6 +28,7 @@ describe('legacy route inventory', () => {
 
     for (const [pathname, expectedKind] of cases) {
       expect(resolveLegacyRoute(pathname).kind).toBe(expectedKind);
+      expect(resolveLegacyRoute(pathname).implemented).toBe(true);
     }
   });
 
@@ -43,11 +44,12 @@ describe('legacy route inventory', () => {
 
     for (const group of groups) {
       expect(resolveLegacyRoute(`/settings/${group}`).kind).toBe('settings');
-      expect(resolveLegacyRoute(`/settings/${group}`).implemented).toBe(group === 'appearance');
+      expect(resolveLegacyRoute(`/settings/${group}`).implemented).toBe(true);
     }
 
     const legacyBuilder = resolveLegacyRoute('/settings/category-builder');
     expect(legacyBuilder.kind).toBe('category-builder');
+    expect(legacyBuilder.implemented).toBe(true);
     expect(legacyBuilder.redirectTo).toBe('/category-builder');
     expect(resolveLegacyRoute('/home/').kind).toBe('home');
   });
@@ -70,6 +72,9 @@ describe('legacy route inventory', () => {
   });
 
   test('redirects an activity parent to its view while keeping explicit views and implemented fixture routes', () => {
+    expect(resolveLegacyRoute('/activity/view/week/2024-11-04/view/work').params).toEqual({
+      host: 'view', periodLength: 'week', date: '2024-11-04', viewId: 'work',
+    });
     expect(resolveLegacyRoute('/activity/fixture-host/day/2024-11-04').redirectTo).toBe(
       '/activity/fixture-host/day/2024-11-04/view',
     );

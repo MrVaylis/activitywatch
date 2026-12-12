@@ -17,6 +17,10 @@ struct Asset {
 
 include!(concat!(env!("OUT_DIR"), "/embedded_webui.rs"));
 
+pub(super) fn build_identity() -> &'static str {
+    UI_BUILD_ID
+}
+
 pub(super) async fn serve(request: Request) -> Response {
     let path = request.uri().path();
     let name = match path {

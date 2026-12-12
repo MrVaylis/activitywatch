@@ -64,15 +64,47 @@ test('notification setting is typed and bound to the same profile', async () => 
 });
 
 test('desktop attachment binds native reads and rejects conflicting or legacy requests', async () => {
-  const calls: Array<{ url: string; profile: string | null }> = [];
+  const version = '1.2.3-beta+build.9';
+  const calls: Array<{ url: string; profile: string | null; version: string | null }> = [];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), profile: new Headers(init?.headers).get('X-AW-Profile-Id') });
-    return Response.json(envelope);
+    const headers = new Headers(init?.headers);
+    calls.push({ url: String(input), profile: headers.get('X-AW-Profile-Id'), version: headers.get('X-AW-Product-Version') });
+    return Response.json(envelope, { headers: { 'X-AW-Product-Version': version } });
   }) as typeof fetch;
-  const transport = new HttpApiTransport('/api', undefined, fetcher, profileId);
+  const transport = new HttpApiTransport('/api', undefined, fetcher, profileId, version);
   await transport.request({ method: 'GET', path: '/v1/buckets', signal });
   await transport.request({ method: 'GET', path: '/v1/profile-bound/info', profileId, signal });
   await expect(transport.request({ method: 'GET', path: '/v1/info', profileId: 'f'.repeat(32), signal })).rejects.toThrow();
   await expect(transport.request({ method: 'GET', path: '/0/info', signal })).rejects.toThrow();
-  expect(calls).toEqual([{ url: '/api/v1/profile-bound/buckets', profile: profileId }, { url: '/api/v1/profile-bound/info', profile: profileId }]);
+  await expect(transport.request({ method: 'POST', path: '/v1/profile-bound/%2e%2e/profile-bound/settings/webui.appearance', signal })).rejects.toThrow();
+  await expect(new HttpApiTransport('/api', undefined, fetcher, profileId).request({ method: 'GET', path: '/v1/info', signal })).rejects.toThrow();
+  await expect(new HttpApiTransport('/api', undefined, fetcher, undefined, version).request({ method: 'GET', path: '/v1/info', signal })).rejects.toThrow();
+  await expect(new HttpApiTransport('https://example.invalid/api', undefined, fetcher, profileId, version).request({ method: 'GET', path: '/v1/info', signal })).rejects.toThrow();
+  expect(calls).toEqual([{ url: '/api/v1/version-bound/buckets', profile: profileId, version }, { url: '/api/v1/version-bound/info', profile: profileId, version }]);
+});
+
+test('desktop rejects missing or different product version acknowledgements before decoding data', async () => {
+  for (const header of [undefined, '1.2.4', '1.2.3, 1.2.3']) {
+    const fetcher = (async () => new Response('untrusted malformed body', {
+      headers: header === undefined ? {} : { 'X-AW-Product-Version': header },
+    })) as unknown as typeof fetch;
+    const transport = new HttpApiTransport('/api', undefined, fetcher, profileId, '1.2.3');
+    await expect(transport.request({ method: 'GET', path: '/v1/info', signal })).rejects.toMatchObject({ status: 409 });
+  }
+});
+
+test('desktop mutations never fall back to a legacy profile-bound route and preserve verified transient failures', async () => {
+  const calls: string[] = [];
+  for (const status of [404, 503, 504]) {
+    const fetcher = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return Response.json({ api_version: 'v1', error: { code: 'server_busy' } }, {
+        status,
+        headers: status === 404 ? {} : { 'X-AW-Product-Version': '1.2.3' },
+      });
+    }) as typeof fetch;
+    const transport = new HttpApiTransport('/api', undefined, fetcher, profileId, '1.2.3');
+    await expect(transport.request({ method: 'POST', path: '/v1/profile-bound/settings/webui.appearance', profileId, body: {}, signal })).rejects.toMatchObject({ status: status === 404 ? 409 : status });
+  }
+  expect(calls).toEqual(Array(3).fill('/api/v1/version-bound/settings/webui.appearance'));
 });

@@ -3,7 +3,7 @@
   import { page } from '$app/state';
   import { activityApi as api, activityDate, nativeMode } from '#lib/api/index.ts';
   import { RequestState } from '#lib/api/request-state.svelte.ts';
-  import { loadDataset, type Dataset } from '#lib/activity/dataset.ts';
+  import { loadM6Dataset, type M6Dataset } from '#lib/activity/m6-dataset.ts';
   import { categoryName, formatDuration, selectRows } from '#lib/activity/model.ts';
   import {
     groupTrendRows,
@@ -19,7 +19,7 @@
   import Card from '#lib/components/ui/card.svelte';
 
   let { requestedHost }: { requestedHost?: string } = $props();
-  const request = new RequestState<Dataset>();
+  const request = new RequestState<M6Dataset>();
   const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeZone: 'UTC' });
   const fieldClass = 'rounded-lg border border-input bg-background p-2 text-sm';
   let period = $state<TrendPeriod>(7);
@@ -31,10 +31,10 @@
   let ranges = $derived(trendRanges(period, date));
   let devices = $derived(trendDevices(request.data?.buckets ?? {}, requestedHost));
   let current = $derived(
-    request.data && devices.host ? trendRows(request.data, ranges.current, devices.host) : [],
+    request.data?.settingsComplete && devices.host ? trendRows(request.data, ranges.current, devices.host) : [],
   );
   let previous = $derived(
-    request.data && devices.host ? trendRows(request.data, ranges.previous, devices.host) : [],
+    request.data?.settingsComplete && devices.host ? trendRows(request.data, ranges.previous, devices.host) : [],
   );
   let categories = $derived([...new Set([...current, ...previous].map(categoryName))].sort());
   let currentRows = $derived(selectRows(current, { category }));
@@ -48,7 +48,10 @@
   $effect(() => {
     const range = { start: ranges.previous.start, end: ranges.current.end };
     void refresh;
-    void request.load((signal) => loadDataset(api, range, signal));
+    void request.load((signal) => loadM6Dataset(
+      api, range, signal, nativeMode, true, undefined,
+      (bucket) => ['currentwindow', 'afkstatus'].includes(bucket.type),
+    ));
     return () => request.cancel();
   });
 
@@ -112,6 +115,7 @@
         class={fieldClass}
       >
         {#if !devices.host}<option value="">Нет устройств</option>{/if}
+        <option value="@all">Все устройства без двойного учёта</option>
         {#each devices.hosts as host (host)}
           <option value={host}>{host}</option>
         {/each}
@@ -139,10 +143,15 @@
   </Card>
 
   {#if request.status === 'loading' || request.status === 'idle'}
-    <Card class="p-5 text-sm" role="status">Загрузка синтетических событий…</Card>
+    <Card class="p-5 text-sm" role="status">Загрузка событий…</Card>
   {:else if request.status === 'error'}
     <Card class="space-y-3 p-5">
       <p class="text-sm text-red-600 dark:text-red-400" role="alert">{request.error}</p>
+      <Button variant="outline" onclick={reload}>Повторить</Button>
+    </Card>
+  {:else if !request.data?.settingsComplete}
+    <Card class="space-y-3 p-5 text-sm" role="alert">
+      {#each request.data?.warnings ?? [] as warning}<p>{warning}</p>{/each}
       <Button variant="outline" onclick={reload}>Повторить</Button>
     </Card>
   {:else if !devices.host}
@@ -177,8 +186,8 @@
       </Card>
     </div>
     <p class="text-xs text-muted-foreground">
-      Сумма интервалов активности окон за вычетом известных AFK-интервалов этого устройства.
-      Пересечения событий активности суммируются.
+      Из активности окон каждого устройства вычтены известные AFK-интервалы.
+      Пересечения учитываются один раз с учётом приоритета устройств в профиле.
     </p>
 
     <Card class="overflow-hidden">

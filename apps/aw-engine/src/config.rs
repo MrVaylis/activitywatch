@@ -1,20 +1,34 @@
 use aw_config::{
-    resolve, DatabaseDiscovery, DesktopDefaults, Environment, ResolveOptions, TestingLayout,
+    resolve, resolve_native_runtime, Category, DatabaseDiscovery, DesktopDefaults, Environment,
+    ResolveOptions, TestingLayout,
 };
 use std::env;
 use std::io;
 use std::path::PathBuf;
 
+#[cfg(any(windows, test))]
+fn windows_defaults(
+    local: Option<PathBuf>,
+    roaming: Option<PathBuf>,
+    require_legacy: bool,
+) -> io::Result<DesktopDefaults> {
+    let local = local
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LocalAppData is unavailable"))?;
+    let defaults = DesktopDefaults::windows(local);
+    match roaming {
+        Some(base) => Ok(defaults.with_legacy_data_base(base)),
+        None if require_legacy => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Roaming AppData is unavailable",
+        )),
+        None => Ok(defaults),
+    }
+}
+
 pub fn desktop_defaults() -> Result<DesktopDefaults, io::Error> {
     #[cfg(windows)]
     {
-        let local = dirs::data_local_dir().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "LocalAppData is unavailable")
-        })?;
-        let roaming = dirs::data_dir().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "Roaming AppData is unavailable")
-        })?;
-        Ok(DesktopDefaults::windows(local).with_legacy_data_base(roaming))
+        windows_defaults(dirs::data_local_dir(), dirs::data_dir(), true)
     }
     #[cfg(target_os = "macos")]
     {
@@ -98,6 +112,46 @@ pub fn has_path_configuration() -> bool {
     .any(|name| env::var_os(name).is_some())
 }
 
+/// Разрешает только пути выбранного нового профиля, без открытия базы и
+/// создания каталогов. Используется launcher для одинакового выбора модулей.
+pub fn native_paths(profile: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if profile.eq_ignore_ascii_case("research") != aw_engine::research_edition() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The research profile requires Research Edition",
+        )
+        .into());
+    }
+    #[cfg(windows)]
+    let defaults = windows_defaults(
+        dirs::data_local_dir(),
+        dirs::data_dir().or_else(|| {
+            env::var_os("APPDATA")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        }),
+        false,
+    )?;
+    #[cfg(not(windows))]
+    let defaults = desktop_defaults()?;
+    let resolved = resolve_native_runtime(&defaults, &Environment::capture()?, profile)?;
+    let mut modules = serde_json::Map::new();
+    for module in ["aw-engine", "aw-agent", "aw-notify", "aw-sync"] {
+        let mut paths = serde_json::Map::new();
+        for category in Category::ALL {
+            let path = resolved.module(module, category).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Native module path missing")
+            })?;
+            paths.insert(
+                category.key().to_owned(),
+                serde_json::to_value(path.path())?,
+            );
+        }
+        modules.insert(module.to_owned(), serde_json::Value::Object(paths));
+    }
+    Ok(serde_json::json!({"schema": 1, "profile": profile, "modules": modules}))
+}
+
 pub fn resolve_database_path(
     defaults: &DesktopDefaults,
     environment: &Environment,
@@ -145,6 +199,20 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
+
+    #[test]
+    fn only_legacy_discovery_requires_roaming_app_data() {
+        let temporary = TempDir::new().unwrap();
+        let local = temporary.path().join("local");
+        let defaults = windows_defaults(Some(local.clone()), None, false).unwrap();
+        let native = resolve_native_runtime(&defaults, &Environment::default(), "default").unwrap();
+        assert_eq!(
+            native.roots().get(Category::Data).path(),
+            local.join("activitywatch_native/profiles/default/data")
+        );
+        assert!(windows_defaults(Some(local), None, true).is_err());
+        assert!(windows_defaults(None, None, false).is_err());
+    }
 
     fn defaults(root: &Path) -> DesktopDefaults {
         let data = root.join("data");

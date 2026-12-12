@@ -3,6 +3,7 @@ import { ActivityWatchApiClient } from '../src/lib/api/client';
 import { FixtureTransport } from '../src/lib/api/fixture-transport';
 import { fixtureBuckets, fixtureEventsByBucket } from '../src/lib/api/fixtures';
 import { loadDataset } from '../src/lib/activity/dataset';
+import { parseImport, shouldResetSavedViewFilters, stopwatchDuration } from '../src/lib/activity/m6-model';
 import type { ActivityEvent } from '../src/lib/api/types';
 import {
   aggregateRows,
@@ -20,6 +21,50 @@ import {
 
 const day = periodRange('day', '2024-11-04');
 const rows = eventRows(fixtureBuckets, fixtureEventsByBucket, day);
+
+describe('M6 exact data contracts', () => {
+  const timestamp = '2024-01-01T00:00:00.123456789Z';
+  const event = { timestamp, duration: 0, duration_ns: '0', data: {} };
+
+  test('saved view keeps manual filters through unconfirmed reload and resets on confirmed removal or identity change', () => {
+    const applied = { profileId: 'a', viewId: 'custom' };
+    expect(shouldResetSavedViewFilters(applied, 'a', 'custom', false)).toBe(false);
+    expect(shouldResetSavedViewFilters(applied, 'a', 'custom', true)).toBe(true);
+    expect(shouldResetSavedViewFilters(applied, 'b', 'custom', false)).toBe(true);
+    expect(shouldResetSavedViewFilters(applied, 'a', 'summary', false)).toBe(true);
+    expect(shouldResetSavedViewFilters(null, 'a', 'custom', true)).toBe(false);
+  });
+  function importText(events: unknown[]) {
+    return JSON.stringify({ buckets: { sample: { id: 'sample', type: 'currentwindow', client: 'fixture', hostname: 'fixture', data: {}, events } } });
+  }
+
+  test('normalizes exact import IDs and rejects conflicting or duplicate IDs', () => {
+    const parsed = parseImport(importText([{ ...event, id_str: '9007199254740993' }]));
+    expect(parsed.buckets.sample.events[0].id).toBe('9007199254740993');
+    expect(() => parseImport(importText([{ ...event, id: 1, id_str: '2' }]))).toThrow();
+    expect(() => parseImport(importText([{ ...event, id_str: '01' }]))).toThrow();
+    expect(() => parseImport(importText([{ ...event, id_str: '4' }, { ...event, id: 4 }]))).toThrow();
+  });
+
+  test('legacy copy export omits both source ID representations and local profile identity', () => {
+    const source = { ...fixtureBuckets['fixture-window'], profile_id: 'a'.repeat(32) };
+    const exported = bucketExport({ [source.id]: source }, {
+      [source.id]: [{ ...event, id: '9007199254740993', id_str: '9007199254740993', profile_id: 'a'.repeat(32) }],
+    });
+    expect(exported.buckets[source.id].events[0]).toEqual(event);
+    expect(exported.buckets[source.id]).not.toHaveProperty('profile_id');
+    expect(parseImport(JSON.stringify(exported)).buckets[source.id].events[0]).toEqual(event);
+  });
+
+  test('stopwatch preserves exact elapsed and previously persisted nanoseconds for long intervals', () => {
+    const now = Date.parse('2024-02-01T00:00:00.000Z');
+    const expected = '2678399876543211';
+    expect(stopwatchDuration(event, now)).toEqual({ duration: Number(expected) / 1e9, duration_ns: expected });
+    expect(stopwatchDuration({ ...event, duration_ns: '2678399876543212' }, now).duration_ns).toBe('2678399876543212');
+    expect(() => stopwatchDuration({ ...event, duration_ns: '9223372036854775808' }, now)).toThrow();
+    expect(stopwatchDuration(event, Date.parse('2023-12-31T23:59:59Z')).duration_ns).toBe('0');
+  });
+});
 
 describe('M6 fixture activity model', () => {
   test('UTC day, Monday week, month, year and all-time ranges are deterministic', () => {

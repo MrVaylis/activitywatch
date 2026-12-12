@@ -1,5 +1,6 @@
 [workspace]
-members = ["apps/aw-engine", "crates/aw-config", "crates/aw-contracts"]
+members = ["apps/aw-engine", "apps/aw-agent", "apps/aw-sync-native", "crates/aw-config", "crates/aw-contracts"]
+default-members = ["apps/aw-engine", "apps/aw-agent", "crates/aw-config", "crates/aw-contracts"]
 # Эталонные workspaces и самостоятельные модули в разработке сохраняют
 # собственный граф до проверенной интеграции в корневой workspace.
 exclude = [
@@ -26,6 +27,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 aw-models = { path = "aw-server-rust/aw-models" }
+aw-client-rust = { path = "aw-server-rust/aw-client-rust" }
 schemars = { version = "0.8", features = ["chrono"] }
 serde_json = "1"
 serde = { version = "1.0", features = ["derive"] }

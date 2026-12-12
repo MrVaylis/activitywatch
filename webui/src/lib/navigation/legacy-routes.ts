@@ -83,7 +83,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
   }
   if (first === 'activity' && second) {
     const rest = segments.slice(1);
-    const viewIndex = rest.indexOf('view');
+    const viewIndex = rest.indexOf('view', 1);
     const parent = viewIndex >= 0 ? rest.slice(0, viewIndex) : rest;
     const viewId = viewIndex >= 0 ? rest[viewIndex + 1] : undefined;
     const [host, periodLength, date] = parent;
@@ -131,15 +131,16 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
       true,
     );
   if (normalizedPath === '/alerts')
-    return route('alerts', 'Уведомления', 'Состояния и правила уведомлений');
+    return route('alerts', 'Уведомления', 'Состояния и правила уведомлений', true);
   if (normalizedPath === '/timespiral')
-    return route('timespiral', 'Timespiral', 'Круговое представление активности');
+    return route('timespiral', 'Timespiral', 'Круговое представление активности', true);
   if (normalizedPath === '/settings/category-builder') {
     return {
       ...route(
         'category-builder',
         'Редактор категорий',
         'Правила категоризации и наборы категорий',
+        true,
       ),
       redirectTo: '/category-builder',
     };
@@ -150,7 +151,7 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
       'settings',
       'Настройки',
       'Параметры интерфейса и локального профиля',
-      group === 'appearance',
+      true,
       {
         group,
       },
@@ -161,23 +162,24 @@ export function resolveLegacyRoute(pathname: string): LegacyRoute {
       'category-builder',
       'Редактор категорий',
       'Правила категоризации и наборы категорий',
+      true,
     );
   }
   if (normalizedPath === '/stopwatch')
-    return route('stopwatch', 'Секундомер', 'История и текущие интервалы секундомера');
+    return route('stopwatch', 'Секундомер', 'История и текущие интервалы секундомера', true);
   if (normalizedPath === '/work-report')
     return route('work-report', 'Рабочий отчёт', 'Сводка времени по категориям', true);
   if (normalizedPath === '/billing')
-    return route('billing', 'Billing', 'Расчёт стоимости по заданным ставкам');
+    return route('billing', 'Billing', 'Расчёт стоимости по заданным ставкам', true);
   if (normalizedPath === '/analysis/activity') {
-    return route('analysis', 'Анализ активности', 'Локальный анализ агрегированных данных');
+    return route('analysis', 'Анализ активности', 'Локальный анализ агрегированных данных', true);
   }
   if (normalizedPath === '/search')
     return route('search', 'Поиск', 'Поиск по событиям и источникам', true);
   if (normalizedPath === '/graph')
-    return route('graph', 'Граф', 'Связи между категориями и событиями');
+    return route('graph', 'Граф', 'Связи между категориями и событиями', true);
   if (normalizedPath === '/dev')
-    return route('dev', 'Разработка', 'Диагностические инструменты интерфейса');
+    return route('dev', 'Разработка', 'Диагностические инструменты интерфейса', true);
 
   return route('not-found', 'Страница не найдена', 'Путь отсутствует в инвентаре legacy-маршрутов');
 }
