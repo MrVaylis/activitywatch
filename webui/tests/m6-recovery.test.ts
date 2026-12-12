@@ -5,6 +5,8 @@ import {
   submitNewAction, verifyRecovery,
 } from '../src/lib/api/m6-recovery';
 import { NativeM6Client } from '../src/lib/api/native-m6';
+import { IgnoredWords, type IgnoredWordsState } from '../src/lib/api/m6-ignored-words';
+import { changeIgnoredWords, type ProfilePreferences } from '../src/lib/activity/m6-model';
 import type { ApiRequest } from '../src/lib/api/types';
 
 const profile = 'a'.repeat(32);
@@ -82,6 +84,182 @@ afterEach(() => {
   else Reflect.deleteProperty(globalThis, 'navigator');
   storage.clear();
   tails.clear();
+});
+
+function preferencesServer(id = profile) {
+  const resource = 'preferences';
+  const response = { ...envelope, profile_id: id };
+  const settings = '/v1/profile-bound/m6/settings/preferences';
+  const receipts = new Set<string>();
+  const posts: { request_id: string; expected_revision: string; value: ProfilePreferences }[] = [];
+  const server = {
+    revision: 0,
+    afterCommit: () => {},
+    value: { locale: 'ru-RU', startOfDay: '04:00', startOfWeek: 1, hostOrder: ['host'] } as ProfilePreferences,
+    failure: 'none' as 'none' | 'before' | 'after',
+    receipt: 'valid' as 'valid' | 'missing' | 'wrong-profile' | 'wrong-id' | 'wrong-resource',
+    posts,
+  };
+  const ack = (request_id: string) => ({
+    ...response, durable: true, receipt: { request_id, resource },
+  });
+  const { client, calls } = syntheticClient((request) => {
+    if (request.profileId !== id) throw new ApiError(409, 'profile');
+    if (request.path.startsWith(settings + '/receipts/')) {
+      const requestId = request.path.slice(settings.length + '/receipts/'.length);
+      if (!receipts.has(requestId) || server.receipt === 'missing') throw new ApiError(404, 'missing');
+      if (server.receipt === 'wrong-profile') return { ...ack(requestId), profile_id: otherProfile };
+      if (server.receipt === 'wrong-id') return ack(secondId);
+      if (server.receipt === 'wrong-resource') return { ...ack(requestId), receipt: { request_id: requestId, resource: 'views' } };
+      return ack(requestId);
+    }
+    if (request.path !== settings) throw new ApiError(404, 'unknown');
+    if (request.method === 'GET')
+      return { ...response, resource, revision: String(server.revision), value: structuredClone(server.value) };
+    const body = request.body as (typeof posts)[number];
+    posts.push(structuredClone(body));
+    if (server.failure === 'before') throw new Error('timeout');
+    if (receipts.has(body.request_id)) return ack(body.request_id);
+    if (body.expected_revision !== String(server.revision)) throw new ApiError(409, 'stale');
+    server.value = structuredClone(body.value);
+    server.revision++;
+    receipts.add(body.request_id);
+    server.afterCommit();
+    if (server.failure === 'after') throw new Error('timeout');
+    return ack(body.request_id);
+  }, [resource], id);
+  return { server, client, calls };
+}
+
+async function openBuilder(client: NativeM6Client, id = profile) {
+  const controller = new AbortController();
+  const tab = { state: { status: 'loading', words: [] } as IgnoredWordsState };
+  const store = new IgnoredWords(id, client, controller.signal, (next) => { tab.state = next; });
+  await store.load();
+  return { tab, store, controller };
+}
+
+describe('M6 — скрытые слова конструктора', () => {
+  test('C165–C167: быстрые изменения, reload, выборочный возврат и полный сброс', async () => {
+    const { server, client } = preferencesServer();
+    const old = structuredClone(server.value);
+    const { tab, store } = await openBuilder(client);
+    const saving = store.replace(changeIgnoredWords(tab.state.words, { hide: 'Код' }));
+    void store.replace(changeIgnoredWords(tab.state.words, { hide: 'Редактор' }));
+    void store.replace(changeIgnoredWords(tab.state.words, { restore: 'Код' }));
+    void store.replace(changeIgnoredWords(tab.state.words, { hide: 'C++' }));
+    expect(tab.state).toMatchObject({ status: 'saving', words: ['Редактор', 'C++'] });
+    await saving;
+    expect(server.posts.map((body) => body.expected_revision)).toEqual(['0', '1']);
+    expect(server.value).toEqual({ ...old, categoryBuilderIgnoredWords: ['Редактор', 'C++'] });
+    const reload = await openBuilder(client);
+    expect(reload.tab.state.words).toEqual(['Редактор', 'C++']);
+    await reload.store.replace(changeIgnoredWords(reload.tab.state.words, { restore: 'Редактор' }));
+    expect((await openBuilder(client)).tab.state.words).toEqual(['C++']);
+    await reload.store.replace(changeIgnoredWords(reload.tab.state.words, 'reset'));
+    expect((await openBuilder(client)).tab.state).toEqual({ status: 'ready', words: [] });
+    expect(server.revision).toBe(4);
+    expect(storage.size).toBe(0);
+  });
+
+  test('две вкладки: устаревший сброс не затирает новые слова и другие параметры', async () => {
+    const { server, client } = preferencesServer();
+    server.value.categoryBuilderIgnoredWords = ['Код'];
+    const first = await openBuilder(client);
+    const stale = await openBuilder(client);
+    await first.store.replace(['Код', 'Редактор']);
+    await stale.store.replace([]);
+    expect(stale.tab.state.status).toBe('blocked');
+    expect(server.revision).toBe(1);
+    expect(storage.size).toBe(0);
+    await stale.store.load();
+    expect(stale.tab.state.words).toEqual(['Код', 'Редактор']);
+    await stale.store.replace(['Редактор']);
+    expect(server.value.categoryBuilderIgnoredWords).toEqual(['Редактор']);
+    expect(server.posts.map((p) => p.expected_revision)).toEqual(['0', '0', '1']);
+  });
+
+  test('изменение между квитанцией и чтением останавливает очередь без перезаписи', async () => {
+    const { server, client } = preferencesServer();
+    const { tab, store } = await openBuilder(client);
+    server.afterCommit = () => {
+      server.revision++;
+      server.value = { ...server.value, locale: 'en-US', categoryBuilderIgnoredWords: ['Другое'] };
+    };
+    const saving = store.replace(['Код']);
+    void store.replace([]);
+    await saving;
+    expect(server.posts).toHaveLength(1);
+    expect(tab.state.words).toEqual(['Другое']);
+    expect(tab.state.warning).toBeTruthy();
+    expect(server.value.locale).toBe('en-US');
+  });
+
+  test('потерянный ответ после записи проверяется по квитанции без второго POST', async () => {
+    const { server, client, calls } = preferencesServer();
+    server.failure = 'after';
+    const { tab, store } = await openBuilder(client);
+    await store.replace(['Код']);
+    expect(tab.state).toEqual({ status: 'ready', words: ['Код'] });
+    expect(server.posts).toHaveLength(1);
+    expect(calls.some(({ path }) => path.endsWith('/receipts/' + server.posts[0].request_id))).toBe(true);
+    expect(storage.size).toBe(0);
+  });
+
+  test('после обрыва до записи повтор отправляет тот же ID и значение только из исходной вкладки', async () => {
+    const { server, client } = preferencesServer();
+    server.failure = 'before';
+    const { tab, store } = await openBuilder(client);
+    const saving = store.replace(['Редактор']);
+    void store.replace(['Редактор', 'Код']);
+    await saving;
+    expect(tab.state.status).toBe('blocked');
+    expect((await openBuilder(client)).tab.state.status).toBe('blocked');
+    expect(server.posts).toHaveLength(1);
+    server.failure = 'none';
+    await store.load();
+    expect(server.posts).toHaveLength(3);
+    expect(server.posts[1]).toEqual(server.posts[0]);
+    expect(server.posts[2].expected_revision).toBe('1');
+    expect(tab.state).toEqual({ status: 'ready', words: ['Редактор', 'Код'] });
+    expect(storage.size).toBe(0);
+  });
+
+  test('после reload принимается только квитанция своего профиля, ID и ресурса', async () => {
+    const { server, client } = preferencesServer();
+    server.failure = 'after';
+    server.receipt = 'missing';
+    const { tab, store } = await openBuilder(client);
+    await store.replace(['Синтетика']);
+    expect(tab.state.status).toBe('blocked');
+    expect([...storage.values()][0]).not.toContain('Синтетика');
+    const other = preferencesServer(otherProfile);
+    const second = await openBuilder(other.client, otherProfile);
+    expect(second.tab.state.words).toEqual([]);
+    await second.store.replace(['Другое']);
+    expect(other.server.value.categoryBuilderIgnoredWords).toEqual(['Другое']);
+    for (const receipt of ['wrong-profile', 'wrong-id', 'wrong-resource'] as const) {
+      server.receipt = receipt;
+      expect((await openBuilder(client)).tab.state.status).toBe('blocked');
+      expect(storage.size).toBe(1);
+    }
+    server.receipt = 'valid';
+    expect((await openBuilder(client)).tab.state.words).toEqual(['Синтетика']);
+    expect(server.posts).toHaveLength(1);
+    expect(storage.size).toBe(0);
+  });
+
+  test('несовпадение профиля и размонтирование не допускают запись из старого редактора', async () => {
+    const { server, client } = preferencesServer();
+    const wrong = await openBuilder(client, otherProfile);
+    expect(wrong.tab.state.status).toBe('blocked');
+    const { store, controller } = await openBuilder(client);
+    const write = store.replace(['Код']);
+    controller.abort();
+    await write;
+    expect(server.posts).toHaveLength(0);
+    expect(storage.size).toBe(0);
+  });
 });
 
 describe('M6 recovery with synthetic in-memory storage and locks', () => {

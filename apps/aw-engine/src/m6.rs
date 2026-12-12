@@ -464,6 +464,12 @@ struct Preferences {
     start_of_day: String,
     start_of_week: u8,
     host_order: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    category_builder_ignored_words: Option<Vec<String>>,
 }
 
 impl Preferences {
@@ -481,6 +487,19 @@ impl Preferences {
             && self.host_order.len() <= 100
             && self.host_order.iter().all(|host| short(host, 256))
             && unique(self.host_order.iter().map(String::as_str))
+            && self
+                .category_builder_ignored_words
+                .as_ref()
+                .is_none_or(|words| {
+                    words.len() <= 1000
+                        && unique(words.iter().map(String::as_str))
+                        && words.iter().all(|word| {
+                            (2..=64).contains(&word.encode_utf16().count())
+                                && !word.chars().any(|ch| {
+                                    ch.is_control() || ch.is_whitespace() || ch == '\u{feff}'
+                                })
+                        })
+                })
     }
 }
 
@@ -776,6 +795,32 @@ mod tests {
     }
 
     #[test]
+    fn ignored_words_preserve_old_preferences_and_validate_utf16() {
+        let resource = Resource::Preferences;
+        let old = resource.default_value();
+        assert_eq!(resource.normalize(old.clone()).unwrap(), old);
+        let mut value = old;
+        for words in [json!([]), json!(["Код", "код", "C++", "𐐀".repeat(32)])] {
+            value["categoryBuilderIgnoredWords"] = words;
+            assert_eq!(resource.normalize(value.clone()).unwrap(), value);
+        }
+        for invalid in [
+            Value::Null,
+            json!("Код"),
+            json!([42]),
+            json!(["Код", "Код"]),
+            json!(["a"]),
+            json!(["два слова"]),
+            json!(["a\0b"]),
+            json!(["𐐀".repeat(33)]),
+            json!((0..1001).map(|i| format!("w{i}")).collect::<Vec<_>>()),
+        ] {
+            value["categoryBuilderIgnoredWords"] = invalid;
+            assert!(resource.normalize(value.clone()).is_err());
+        }
+    }
+
+    #[test]
     fn bounded_regex_subset() {
         for pattern in [r"(?i)^(foo|bar)\.[a-z]+$", r"a{2,4}?", r"\w+", "Пример"] {
             assert!(valid_pattern(pattern), "{pattern}");
@@ -1044,6 +1089,7 @@ mod tests {
         let first = resource.default_value();
         let mut second = first.clone();
         second["locale"] = json!("en-US");
+        second["categoryBuilderIgnoredWords"] = json!(["Код", "C++"]);
         let encode = |revision: &str, value: &Value| {
             serde_json::to_string(&json!({"revision": revision, "value": value})).unwrap()
         };

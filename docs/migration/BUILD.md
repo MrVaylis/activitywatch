@@ -11,9 +11,9 @@
 
 ## Root Rust workspace (G1)
 
-Сборки Rust запускать через `bash scripts/migration/build-trust-test.sh` с нужным рабочим пространством. Wrapper создаёт проверяемый snapshot исходников, сверяет gitlinks и чистоту сабмодулей, запускает контейнерный `tbuild` с ограничениями CPU/RAM и блокировкой параллельных сборок. По умолчанию состояние `tbuild` изолировано в `/var/lib/tbuild/activitywatch`, а Cargo cache — в `/var/lib/tbuild/activitywatch/cache/exec-rust-builder/activitywatch`. Общий `/var/lib/tbuild` других проектов не используется для хранения запусков ActivityWatch. Образ из `scripts/migration/rust-builder/Dockerfile` закрепляет Rust 1.99.0 и заранее устанавливает rustfmt и clippy. Установленный `tbuild` не поддерживает флаг `--cargo-cache`, поэтому wrapper явно задаёт постоянные `CARGO_HOME` и `CARGO_TARGET_DIR` через штатный cache mount.
+Сборки Rust запускать через `bash scripts/migration/build-trust-test.sh` с нужным рабочим пространством. Wrapper создаёт проверяемый snapshot исходников, сверяет gitlinks и чистоту сабмодулей, запускает контейнерный `tbuild` с ограничениями CPU/RAM и блокировкой параллельных сборок. По умолчанию состояние `tbuild` изолировано в `/var/lib/tbuild/activitywatch`, а Cargo cache — в `/var/lib/tbuild/activitywatch/cache/exec-rust-builder/activitywatch`. Общий `/var/lib/tbuild` других проектов не используется для хранения запусков ActivityWatch. Образ из `scripts/migration/rust-builder/Dockerfile` закрепляет Rust 1.99.0 и заранее устанавливает rustfmt и clippy. Wrapper явно задаёт постоянные `CARGO_HOME` и `CARGO_TARGET_DIR` через штатный cache mount.
 
-`cargo-cache.sh` использует общий target-dir для всех Cargo workspaces ActivityWatch, Rust toolchain и target triple. Cargo fingerprints разделяют несовместимые профили и feature sets, а единая блокировка runner не допускает параллельной записи в этот каталог. Общий `CARGO_HOME` повторно использует скачанные registry/git dependencies. Rust incremental compilation и debug symbols для dev/test/build scripts отключены. Cargo при этом повторно использует готовые артефакты и fingerprints, поэтому неизменившиеся зависимости не пересобираются. Для диагностики debug symbols можно включить через `AW_CARGO_DEBUG_INFO=1`. Release debug symbols также отключены.
+`cargo-cache.sh` сохраняет постоянный target-dir для каждой комбинации workspace, Rust toolchain и target triple. Общая блокировка runner сериализует записи в кэш. Общий `CARGO_HOME` повторно использует скачанные registry/git dependencies. Rust incremental compilation и debug symbols для dev/test/build scripts отключены. Cargo при этом повторно использует готовые артефакты и fingerprints, поэтому неизменившиеся зависимости не пересобираются. Для диагностики debug symbols можно включить через `AW_CARGO_DEBUG_INFO=1`. Release debug symbols также отключены.
 
 Размеры Cargo cache и сохранённых tbuild runs показываются командой `bash scripts/migration/build-trust-test.sh status`. Она ничего не удаляет. После каждого запуска wrapper автоматически выполняет `tbuild prune` внутри выделенного `TBUILD_ROOT` ActivityWatch. Очистка удаляет source snapshots и home-каталоги завершённых запусков старше семи дней, сохраняя логи, результаты и Cargo cache. Ту же очистку можно запустить вручную через `bash scripts/migration/build-trust-test.sh prune`. Не используй глобальный `tbuild clean --cache` на общем хосте, поскольку он затрагивает кэши других проектов.
 
@@ -38,6 +38,24 @@ bash scripts/migration/build-trust-test.sh root -- cargo +1.99.0 metadata --lock
 Сохранить metadata вне Git. Отдельно выполнить dependency/license/security audit и применимые packaging/ABI checks; прежние workflow jobs не засчитываются как новая проверка. Полный G1 и платформа не считаются PASS по одному Linux build.
 
 Проверка UI inventory также выполняется офлайн до сборки. С флагом `--list-cases` она выдаёт JSON со всеми обязательными 209 парами requirement/case, fixture, ожидаемым результатом и SHA-256 исходной матрицы. `inventory_status=PASS` подтверждает только целостность каталога. Скрипт всегда возвращает `execution_status=NOT_RUN`; результаты фактической браузерной приёмки записываются отдельно в evidence. Вывод служит исходным перечнем для трассировки G6; развёрнутая матрица платформ, режимов и subcases утверждается и проверяется отдельно по Q0.
+
+## Windows x64 и допуск к подписи
+
+Использовать отдельный checkout и тот же wrapper. Для запусков без очистки старых деревьев задать `AW_SKIP_PRUNE=1`. При использовании актуального tbuild сначала сверять возможности через `tbuild --help`. Wrapper передаёт обычный каталог со снимком Git, поэтому режим `--cargo-cache` для локального Git-репозитория к нему неприменим. Проверить реальные пути кэша в журнале. Переменная Cargo для отключения автоматической очистки действует внутри wrapper.
+
+Источники заданы в [builder.lock.json](../../scripts/migration/rust-builder/native-windows/builder.lock.json). Версия ca-certificates берётся из закреплённого Rust-образа. Замена образа, Dockerfile, install.py, архива компонентов или snapshot требует повторной проверки хешей и подписей. Статус `locked-inputs-runtime-unattested` сохраняется до проверки среды исполнения. При переводе зависимости между dev и runtime проверить обе проекции Cargo metadata для Standard и Sync, оценить разницу рёбер и пересчитать соответствующие graph pins через `check_native_graph.py --calculate`. Обычная сборка требует точного совпадения.
+
+Временные контейнеры запускаются командами `make native-windows AW_NATIVE_VERSION="$version"` и `make native-research-windows AW_NATIVE_VERSION="$version-research"` для согласованной версии X.Y.Z. Если на хосте нет make, выполнить соответствующие команды wrapper из Makefile с явной версией. Для двух чистых прогонов очистка общего кэша запрещена. Использовать разные пустые каталоги вывода компилятора с общим CARGO_HOME, сохранять отдельные копии native-windows и логи запусков вне checkout. Зафиксировать SHA, gitlinks, версии, параметры сборки, время, exit code и хеши. Проверка образца serde в двух логах не доказывает сохранность всего кэша.
+
+Для сравнения без подписи, отдельно для каждой редакции, выполнить на проверенных независимых входах
+
+```bash
+python3 -X utf8 -B scripts/package/native-windows-release.py compare \
+  --input "$first" --repeat-input "$second" --source-root "$PWD" \
+  --expected-revision "$revision" --expected-snapshot "$snapshot"
+```
+
+При расхождении изучить различающиеся файлы и повторить обе сборки после исправления. При совпадении команда возвращает незаполненный JSON для независимого ревью. Сопоставить импортируемые DLL, runtime-зависимости, поставляемые файлы, лицензии и SBOM. Упаковщику дополнительно нужны `--repeat-input`, `--review`, `--review-files` и независимо утверждённый `--expected-review-sha256`. Внешние тексты лицензий и журналы именуются по SHA-256. Проверить G0–G7 и получить отдельное разрешение перед подписью. Сравнение не разрешает подпись или публикацию.
 
 ## WebUI SvelteKit 3 (M6)
 
@@ -129,11 +147,11 @@ bash scripts/migration/build-trust-test.sh aw-notify -- cargo check --locked
 bash scripts/migration/build-trust-test.sh aw-tauri -- cargo check --locked
 ```
 
-Контейнер использует постоянный том `tbuild` по пути `/cache/activitywatch`. `CARGO_HOME` общий для проекта и расположен в `/cache/activitywatch/cargo-home`. Один `CARGO_TARGET_DIR` используется всеми Cargo workspaces. Его ключ включает версию Rust и target triple. Cargo сам разделяет fingerprints для разных workspace, feature sets и профилей. Переменные `AW_CARGO_ROOT_TARGET_DIR`, `AW_CARGO_SERVER_RUST_TARGET_DIR`, `AW_CARGO_AWATCHER_TARGET_DIR`, `AW_CARGO_NOTIFY_TARGET_DIR` и `AW_CARGO_TAURI_TARGET_DIR` указывают на этот общий каталог для совместимости со скриптами тестирования.
+Контейнер использует постоянный том `tbuild` по пути `/cache/activitywatch`. `CARGO_HOME` общий для проекта и расположен в `/cache/activitywatch/cargo-home`. Корневой workspace сохраняет прежний `CARGO_TARGET_DIR`. Остальные получают постоянные подкаталоги `workspaces/<workspace_key>` под тем же корнем версии Rust и target triple. Переменные `AW_CARGO_*_TARGET_DIR` указывают на соответствующие каталоги. Разделение исключает повторное использование локального aw-models, собранного с несовместимым serde_json из другого Cargo.lock. При первом переходе со старого смешанного кэша перепроверить сборку aw-models из исходников до запуска тестов.
 
 По умолчанию используются Rust `1.99.0`, лимиты контейнера 2 CPU и 8 GiB RAM, `CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`, `RUST_TEST_THREADS=1`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` и `CARGO_PROFILE_*_BUILD_OVERRIDE_DEBUG=0`. `CARGO_INCREMENTAL=0` отключает дополнительные rustc incremental state-файлы, а отсутствие debug symbols уменьшает размер объектных файлов. Cargo повторно использует готовые артефакты и fingerprints из постоянного target-каталога.
 
-Изменить образ, лимиты или версию toolchain можно через `AW_TBUILD_IMAGE`, `AW_TBUILD_CPU`, `AW_TBUILD_RAM` и `AW_RUST_TOOLCHAIN`. Не задавай временные `CARGO_HOME` или `CARGO_TARGET_DIR` для обычных сборок. Не запускай `cargo clean` между итерациями. Команда `status` показывает занимаемое место по Cargo home, общему target-dir, сохранённым run results и постоянному source workspace.
+Изменить образ, лимиты или версию toolchain можно через `AW_TBUILD_IMAGE`, `AW_TBUILD_CPU`, `AW_TBUILD_RAM` и `AW_RUST_TOOLCHAIN`. Не задавай временные `CARGO_HOME` или `CARGO_TARGET_DIR` для обычных сборок. Не запускай `cargo clean` между итерациями. Команда `status` показывает занимаемое место по Cargo home, дереву target-dir, сохранённым run results и постоянному source workspace.
 
 Для проверки native smoke используй `AW_CARGO_ROOT_TARGET_DIR` внутри команды, запущенной через wrapper, например `"$AW_CARGO_ROOT_TARGET_DIR/debug/aw-engine"`. Артефакты и evidence сохраняй отдельно от checkout, как указано выше.
 

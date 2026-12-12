@@ -516,6 +516,24 @@ export interface ProfilePreferences {
   startOfDay: string;
   startOfWeek: number;
   hostOrder: string[];
+  categoryBuilderIgnoredWords?: string[];
+}
+
+export const maxIgnoredWords = 1000;
+
+export type IgnoredWordChange = { hide: string } | { restore: string } | 'reset';
+
+export function changeIgnoredWords(words: string[], change: IgnoredWordChange): string[] {
+  if (change === 'reset') return [];
+  if ('restore' in change) return words.filter((word) => word !== change.restore);
+  return words.includes(change.hide) ? words : [...words, change.hide];
+}
+
+function isIgnoredWords(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= maxIgnoredWords &&
+    value.every((word) => typeof word === 'string' && word.length >= 2 &&
+      word.length <= 64 && !/[\s\p{Cc}\p{Cs}]/u.test(word)) &&
+    new Set(value).size === value.length;
 }
 
 function shortString(value: unknown, max = 200): value is string {
@@ -661,7 +679,8 @@ export function isPrivacy(value: unknown): value is PrivacyRule[] {
 export function isPreferences(value: unknown): value is ProfilePreferences {
   return (
     isRecord(value) &&
-    onlyFields(value, ['locale', 'startOfDay', 'startOfWeek', 'hostOrder']) &&
+    onlyFields(value, ['locale', 'startOfDay', 'startOfWeek', 'hostOrder', 'categoryBuilderIgnoredWords']) &&
+    (value.categoryBuilderIgnoredWords === undefined || isIgnoredWords(value.categoryBuilderIgnoredWords)) &&
     shortString(value.locale, 32) &&
     typeof value.startOfDay === 'string' &&
     /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.startOfDay) &&

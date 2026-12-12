@@ -88,6 +88,8 @@ impl DataMode {
 
 #[derive(Clone)]
 pub struct AppState {
+    archive_db: Option<PathBuf>,
+    archives: Arc<v1_mutations::archive::Sessions>,
     datastore: Arc<Datastore>,
     mode: DataMode,
     profile_id: Option<Arc<str>>,
@@ -108,6 +110,8 @@ impl AppState {
 
     fn with_mode(datastore: Datastore, mode: DataMode) -> Self {
         Self {
+            archive_db: None,
+            archives: Arc::default(),
             datastore: Arc::new(datastore),
             mode,
             profile_id: None,
@@ -225,7 +229,11 @@ pub fn open_durable_profile(path: PathBuf) -> io::Result<AppState> {
             )
         })?
         .to_owned();
-    let datastore = Datastore::new(db, false);
+    let datastore = if research_edition() {
+        Datastore::new_with_durable_policy(db, research_export::POLICY)
+    } else {
+        Datastore::new(db, false)
+    };
     if datastore.initialize_durable().is_err() {
         datastore.close();
         return Err(io::Error::other(
@@ -241,6 +249,7 @@ pub fn open_durable_profile(path: PathBuf) -> io::Result<AppState> {
         }
     }
     state._profile_lock = Some(Arc::new(marker));
+    state.archive_db = Some(path.join(DB));
     Ok(state)
 }
 
@@ -434,7 +443,9 @@ pub fn router_with_api_key(state: AppState, port: u16, api_key: Option<&str>) ->
 }
 
 fn bound_api_routes(prefix: &str) -> Router<AppState> {
-    let routes = common_api_routes(prefix).merge(m6::m6_routes(prefix));
+    let routes = common_api_routes(prefix)
+        .merge(m6::m6_routes(prefix))
+        .merge(v1_mutations::archive::routes(prefix));
     if research_edition() {
         // Публикация реплики пишет снимок в обход проверки отдельных событий.
         routes.route(
@@ -639,7 +650,7 @@ struct ErrorDetail {
     message: &'static str,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct ApiError {
     status: StatusCode,
     code: &'static str,
@@ -789,6 +800,48 @@ fn map_datastore_error(error: DatastoreError) -> ApiError {
         DatastoreError::NoSuchKey(_) => ApiError::not_found(),
         DatastoreError::BucketAlreadyExists(_) => conflict(),
         DatastoreError::InvalidEvent(message) if message == "idempotency conflict" => conflict(),
+        DatastoreError::InvalidEvent(message) if message == "archive metadata limit" => {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "archive_metadata_limit",
+                "Bucket metadata leaves insufficient room for an event",
+            )
+        }
+        DatastoreError::InvalidEvent(message) if message == "filtered event exceeds limits" => {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "filtered_event_limit",
+                "Privacy replacement exceeds event size limit",
+            )
+        }
+        DatastoreError::InvalidEvent(message) if message == "archive profile mismatch" => {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "profile_mismatch",
+                "The archive source changed",
+            )
+        }
+        DatastoreError::InvalidEvent(message) if message == "invalid archive part" => {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "archive_order",
+                "Invalid archive order or bucket metadata",
+            )
+        }
+        DatastoreError::InvalidEvent(message) if message == "import exceeds limits" => {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "archive_limit",
+                "Import exceeds limits",
+            )
+        }
+        DatastoreError::InvalidEvent(message) if message == "import rejected by privacy policy" => {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "privacy_rejected",
+                "Import rejected by privacy policy",
+            )
+        }
         DatastoreError::InvalidEvent(message) if message == "event conflict" => ApiError::new(
             StatusCode::CONFLICT,
             "event_conflict",
@@ -1111,9 +1164,6 @@ async fn write_receipt(
 ) -> Result<Json<ReceiptResponse>, ApiError> {
     let bucket_id = bucket.clone();
     let receipt = datastore_call(&state, move |datastore| {
-        if research_edition() {
-            research_export::check_mutation(datastore, &bucket, &mutation)?;
-        }
         datastore.durable_write(&bucket, &request_id, &hash, mutation)
     })
     .await?;
@@ -1780,7 +1830,22 @@ async fn request_limits(
         return ApiError::overloaded().into_response();
     };
 
-    match timeout(REQUEST_TIMEOUT, next.run(request)).await {
+    // Подготовка снимка и однократная фиксация могут занять больше трёх секунд.
+    let path = request.uri().path();
+    let deadline = if request.method() == axum::http::Method::POST
+        && [PROFILE_BOUND_PREFIX, VERSION_BOUND_PREFIX]
+            .iter()
+            .any(|prefix| {
+                path.strip_prefix(*prefix).is_some_and(|tail| {
+                    tail == "/archives/export"
+                        || tail.starts_with("/archives/") && tail.ends_with("/commit")
+                })
+            }) {
+        Duration::from_secs(120)
+    } else {
+        REQUEST_TIMEOUT
+    };
+    match timeout(deadline, next.run(request)).await {
         Ok(response) => response,
         Err(_) => ApiError::request_timeout().into_response(),
     }
@@ -1788,6 +1853,9 @@ async fn request_limits(
 
 #[cfg(test)]
 mod tests {
+    mod archive_tests;
+    mod research_write_tests;
+
     use super::*;
     use axum::body::to_bytes;
     use axum::http::{Method, Request as HttpRequest};

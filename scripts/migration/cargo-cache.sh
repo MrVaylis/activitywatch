@@ -68,17 +68,25 @@ cache_root="${AW_BUILD_CACHE_ROOT:-/cache/activitywatch}"
 [[ "$cache_root" == /* ]] || die "AW_BUILD_CACHE_ROOT должен быть абсолютным путём"
 
 target_dir_for() {
-    printf '%s/targets/rust-%s/%s' "$cache_root" "$toolchain" "$target_triple"
+    # Разные Cargo.lock могут дать одинаковое имя артефакта локального
+    # aw-models, собранного с несовместимыми версиями serde_json.
+    local base="$cache_root/targets/rust-$toolchain/$target_triple"
+    if [[ "$1" == root ]]; then
+        printf '%s' "$base"
+    else
+        printf '%s/workspaces/%s' "$base" "$1"
+    fi
 }
 
 export AW_BUILD_CACHE_ROOT="$cache_root"
 export CARGO_HOME="${CARGO_HOME:-$cache_root/cargo-home}"
-export CARGO_TARGET_DIR="$(target_dir_for)"
-export AW_CARGO_ROOT_TARGET_DIR="$CARGO_TARGET_DIR"
-export AW_CARGO_SERVER_RUST_TARGET_DIR="$CARGO_TARGET_DIR"
-export AW_CARGO_AWATCHER_TARGET_DIR="$CARGO_TARGET_DIR"
-export AW_CARGO_NOTIFY_TARGET_DIR="$CARGO_TARGET_DIR"
-export AW_CARGO_TAURI_TARGET_DIR="$CARGO_TARGET_DIR"
+export CARGO_TARGET_DIR="$(target_dir_for "$workspace_key")"
+export AW_CARGO_ROOT_TARGET_DIR="$(target_dir_for root)"
+export AW_CARGO_SERVER_RUST_TARGET_DIR="$(target_dir_for aw-server-rust)"
+export AW_CARGO_AWATCHER_TARGET_DIR="$(target_dir_for awatcher)"
+export AW_CARGO_NOTIFY_TARGET_DIR="$(target_dir_for aw-notify)"
+export AW_CARGO_TAURI_TARGET_DIR="$(target_dir_for aw-tauri-src-tauri)"
+export CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never
 
 export CARGO_BUILD_JOBS="${AW_CARGO_BUILD_JOBS:-1}"
 export CARGO_INCREMENTAL="${AW_CARGO_INCREMENTAL:-0}"

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod archive;
 use aw_datastore::{DurableImportBucket, DurableImportReceipt};
 use serde_json::{Map, Value};
 
@@ -620,6 +621,43 @@ struct ImportResponse {
     receipt: DurableImportReceipt,
 }
 
+fn typed_bucket(id: String, input: ImportBucket) -> Result<DurableImportBucket, ApiError> {
+    if id != input.id || input.name.is_some() {
+        return Err(ApiError::bad_request());
+    }
+    let events = input
+        .events
+        .into_iter()
+        .map(InputEvent::into_event)
+        .collect::<Result<Vec<_>, _>>()?;
+    let item = DurableImportBucket {
+        bucket: Bucket {
+            bid: None,
+            id,
+            _type: input.bucket_type,
+            client: input.client,
+            hostname: input.hostname,
+            created: input.created,
+            data: input.data,
+            metadata: input
+                .metadata
+                .map(|metadata| BucketMetadata {
+                    start: metadata.start,
+                    end: metadata.end,
+                })
+                .unwrap_or_default(),
+            events: None,
+            last_updated: input.last_updated,
+        },
+        events,
+    };
+    item.validate().map_err(map_datastore_error)?;
+    if research_edition() && !research_export::valid_batch(&item.bucket, &item.events) {
+        return Err(ApiError::bad_request());
+    }
+    Ok(item)
+}
+
 async fn import_buckets(
     State(state): State<AppState>,
     payload: Result<Json<ImportRequest>, JsonRejection>,
@@ -639,40 +677,7 @@ async fn import_buckets(
     let hash = fingerprint("import", &request)?;
     let mut buckets = Vec::with_capacity(request.buckets.len());
     for (id, input) in request.buckets {
-        if id != input.id || input.name.is_some() {
-            return Err(ApiError::bad_request());
-        }
-        let events = input
-            .events
-            .into_iter()
-            .map(InputEvent::into_event)
-            .collect::<Result<Vec<_>, _>>()?;
-        let item = DurableImportBucket {
-            bucket: Bucket {
-                bid: None,
-                id,
-                _type: input.bucket_type,
-                client: input.client,
-                hostname: input.hostname,
-                created: input.created,
-                data: input.data,
-                metadata: input
-                    .metadata
-                    .map(|metadata| BucketMetadata {
-                        start: metadata.start,
-                        end: metadata.end,
-                    })
-                    .unwrap_or_default(),
-                events: None,
-                last_updated: input.last_updated,
-            },
-            events,
-        };
-        item.validate().map_err(map_datastore_error)?;
-        if research_edition() && !research_export::valid_batch(&item.bucket, &item.events) {
-            return Err(ApiError::bad_request());
-        }
-        buckets.push(item);
+        buckets.push(typed_bucket(id, input)?);
     }
     let receipt = datastore_call(&state, move |datastore| {
         datastore.durable_import(&request.request_id, &hash, buckets)

@@ -1,5 +1,6 @@
 import { ApiError, RequestSupersededError } from './errors';
 import { HttpApiTransport } from './http-transport';
+import { downloadArchive, errorCode, uploadArchive, type Archive } from './native-archive';
 import type { ActivityEvent, ApiTransport, BucketMetadata, EventRange, ServerInfo } from './types';
 
 export type NativeMode = 'synthetic' | 'read_only' | 'durable';
@@ -75,6 +76,42 @@ export class NativeReadClient {
 
   get profileId(): string | undefined { return this.binding?.profileId; }
   get mode(): NativeMode | undefined { return this.binding?.mode; }
+
+  async exportFile(signal: AbortSignal, research: boolean, progress: (text: string) => void,
+      bucket?: string, forceArchive = false): Promise<string | Blob> {
+    if (!this.profileId || this.mode !== 'durable') throw invalidResponse();
+    if (!forceArchive) {
+      try {
+        return await this.exportJson(signal, research, bucket);
+      } catch (reason) {
+        if (errorCode(reason) !== 'export_limit_exceeded') throw reason;
+      }
+    }
+    abortIfNeeded(signal);
+    return downloadArchive(this.transport, this.profileId, signal, research, progress, bucket);
+  }
+
+  async importArchive(signal: AbortSignal, research: boolean, progress: (text: string) => void,
+      archive: Archive, committing: () => void): Promise<void> {
+    if (!this.profileId || this.mode !== 'durable') throw invalidResponse();
+    return uploadArchive(this.transport, this.profileId, signal, research, progress, archive, committing);
+  }
+
+  async exportCsv(signal: AbortSignal, bucket: string): Promise<string> {
+    abortIfNeeded(signal);
+    if (!this.profileId || this.mode !== 'durable' || !bucket || /[/\\]/.test(bucket) ||
+        bucket === '.' || bucket === '..') throw invalidResponse();
+    // Без limit Engine проверяет переполнение до выдачи файла.
+    const result = await this.transport.request<unknown>({
+      method: 'GET', path: '/v1/profile-bound/buckets/' + encodeURIComponent(bucket) + '/export/csv',
+      profileId: this.profileId, signal, exportFormat: 'native-csv',
+    });
+    abortIfNeeded(signal);
+    if (typeof result !== 'string' || !/^id,timestamp,duration(?:,|\r\n)/.test(result) ||
+        !result.endsWith('\r\n')) throw invalidResponse();
+    if (result === 'id,timestamp,duration\r\n') throw new ApiError(422, 'В источнике нет событий.');
+    return result;
+  }
 
   async exportJson(signal: AbortSignal, research: boolean, bucket?: string): Promise<string> {
     if (!this.profileId || this.mode !== 'durable') throw invalidResponse();

@@ -57,7 +57,7 @@
   const client = new NativeM6Client();
   const controller = new AbortController();
   let draft = $state(untrack(() => JSON.stringify(defaults[resource], null, 2)));
-  let baseline = $state(draft);
+  let baseline = $state(untrack(() => draft));
   let snapshot = $state.raw<M6Snapshot<M6Resource> | null>(null);
   let pending = $state.raw<ResourceOperation<M6Resource> | null>(null);
   let recovery = $state.raw<RecoveryEntry | null>(null);
@@ -530,23 +530,23 @@
             >Удалить</Button
           >
         </div>{/each}
+      {#if !nativeMode || snapshot}
+        {#key snapshot?.profileId}
+          <CategorySuggestions config={categories} profileId={snapshot?.profileId} canApply={!!currentSet}
+            onWord={(word) => {
+              const next = appendCategoryWord(pattern, word);
+              if (next.length > 500) {
+                localError = 'Выражение с этим словом будет длиннее 500 символов.';
+                return;
+              }
+              pattern = next;
+              if (!categoryName) categoryName = word;
+              localError = '';
+            }} />
+        {/key}
+      {/if}
       {#if currentSet}<div class="space-y-3 rounded-lg border border-border p-3">
           <h3 class="font-medium">{currentSet.name}</h3>
-          {#if !nativeMode || snapshot}
-            {#key snapshot?.profileId}
-              <CategorySuggestions config={categories} profileId={snapshot?.profileId}
-                onWord={(word) => {
-                  const next = appendCategoryWord(pattern, word);
-                  if (next.length > 500) {
-                    localError = 'Выражение с этим словом будет длиннее 500 символов.';
-                    return;
-                  }
-                  pattern = next;
-                  if (!categoryName) categoryName = word;
-                  localError = '';
-                }} />
-            {/key}
-          {/if}
           {#each currentSet.categories as rule, index}<div
               class="flex flex-wrap items-center gap-2 text-sm"
             >

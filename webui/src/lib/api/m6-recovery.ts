@@ -1,5 +1,5 @@
 import { validNativeProfile } from './native-data';
-import { M6Error, type M6Action, type M6ActionResult, type M6Resource, type NativeM6Client } from './native-m6';
+import { M6Error, type M6Action, type M6ActionResult, type M6Resource, type NativeM6Client, type ResourceOperation } from './native-m6';
 
 export type RecoveryType = `action:${M6Action}` | `setting:${M6Resource}`;
 export interface RecoveryEntry {
@@ -105,6 +105,65 @@ export function submitNewAction(
     }
     removeCurrent(entry);
     return result;
+  });
+}
+
+type PreferencesWrite = ResourceOperation<'preferences'>;
+
+function preferencesPayload(operation: PreferencesWrite) {
+  return { expected_revision: operation.snapshot.revision, value: operation.value };
+}
+
+export async function submitPreferences(
+  operation: PreferencesWrite,
+  client: NativeM6Client,
+  signal: AbortSignal,
+): Promise<void> {
+  const { snapshot, requestId } = operation;
+  const payload = preferencesPayload(operation);
+  return withReservation(snapshot.profileId, 'setting:preferences', requestId, payload, async (entry) => {
+    await verifyRecovery(entry, payload);
+    if (signal.aborted) {
+      removeCurrent(entry);
+      signal.throwIfAborted();
+    }
+    try {
+      await client.write('preferences', operation, signal);
+    } catch (error) {
+      // После отправки POST клиент помечает потерю ответа как unconfirmed.
+      // При отмене запроса также нельзя исключить фиксацию.
+      if (error instanceof M6Error && error.code === 'unconfirmed') {
+        await client.preferencesReceipt(entry.profileId, requestId, signal);
+      } else {
+        if (error instanceof M6Error && !signal.aborted) removeCurrent(entry);
+        throw error;
+      }
+    }
+    removeCurrent(entry);
+  });
+}
+
+// После reload исходных слов в журнале нет. Повтор POST возможен только
+// по явному действию в исходной вкладке и после сверки всей операции.
+export async function recoverPreferences(
+  profileId: string,
+  client: NativeM6Client,
+  signal: AbortSignal,
+  retry?: PreferencesWrite,
+): Promise<string | undefined> {
+  return exclusive(profileId, 'setting:preferences', async () => {
+    const entry = readRecovery(profileId, 'setting:preferences');
+    if (!entry) return;
+    try {
+      await client.preferencesReceipt(profileId, entry.requestId, signal);
+    } catch (error) {
+      if (!(error instanceof M6Error && error.status === 404 && retry &&
+        retry.requestId === entry.requestId && retry.snapshot.profileId === profileId)) throw error;
+      await verifyRecovery(entry, preferencesPayload(retry));
+      await client.write('preferences', retry, signal);
+    }
+    removeCurrent(entry);
+    return entry.requestId;
   });
 }
 

@@ -41,13 +41,36 @@ command -v python3 >/dev/null || { echo 'Python 3 is missing' >&2; exit 2; }
 # Проверяем clean source manifest и исходные lock/package inputs до сборки.
 source_before="$(python3 -X utf8 -B "$root/scripts/migration/native-windows-evidence.py" \
     --root "$root" --revision "$AW_BUILD_SOURCE_REVISION" --snapshot "$AW_BUILD_SOURCE_HASH" \
-    --version "$version" --preflight)"
+    --version "$version" --rust "$rust_version" --bun "$bun_expected" --node "$node_expected" --preflight)"
 
 export AW_VERSION="${version#v}"
 export AW_WEBUI_BUILD_ID="aw-native:${AW_VERSION}:${AW_BUILD_SOURCE_REVISION}:${AW_BUILD_SOURCE_HASH}"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CARGO_BUILD_TARGET="$target"
 export CARGO_INCREMENTAL=0
+export CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-Wl,--no-insert-timestamp"
+
+# Свидетельство повторного использования registry cache хранится в логе.
+# Проверяем один реальный архив из Cargo.lock до первого cargo metadata и после сборки.
+cache_sample() {
+    python3 -I -B - "$root/Cargo.lock" "$CARGO_HOME" <<'PY'
+import hashlib, pathlib, sys, tomllib
+
+packages = tomllib.loads(pathlib.Path(sys.argv[1]).read_text("utf-8"))["package"]
+serde, = [p for p in packages if p["name"] == "serde" and "checksum" in p]
+cache = pathlib.Path(sys.argv[2]) / "registry/cache"
+for path in cache.glob(f"*/serde-{serde['version']}.crate"):
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != serde["checksum"]:
+            raise SystemExit("Unexpected cached serde archive")
+    print(serde["checksum"])
+    break
+else:
+    print("missing")
+PY
+}
+cache_before="$(cache_sample)"
 
 # Проверяем фактически разрешённый граф до начала компиляции. Старые
 # самостоятельные workspaces не участвуют в штатном native дистрибутиве.
@@ -83,3 +106,6 @@ python3 -X utf8 -B scripts/migration/native-windows-evidence.py \
     --expected-webui-manifest-sha256 "$ui_manifest_sha256" \
     --expected-native-graph-sha256 "$graph_before" \
     --expected-source-sha256 "$source_before"
+cache_after="$(cache_sample)"
+evidence="$(sha256sum "$root/.aw-build-output/native-windows/native-build-evidence.json")"
+printf 'aw-native-complete evidence=%s cache_before=%s cache_after=%s\n' "${evidence%% *}" "$cache_before" "$cache_after"

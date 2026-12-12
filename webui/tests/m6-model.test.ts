@@ -6,6 +6,7 @@ import {
   categoryWords,
   hostSelection,
   isCategories,
+  isPreferences,
   isViews,
   parseImport,
   parseStrictJson,
@@ -15,6 +16,19 @@ import {
 import { trendDevices, trendRanges, trendRows } from '../src/lib/activity/trends';
 
 describe('M6 — категории и представления', () => {
+  test('C165–C167: старые параметры и ограничения скрытых слов совпадают с Engine', () => {
+    const old = { locale: 'ru-RU', startOfDay: '00:00', startOfWeek: 1, hostOrder: [] };
+    const valid = (categoryBuilderIgnoredWords: unknown) =>
+      isPreferences({ ...old, categoryBuilderIgnoredWords });
+    expect(isPreferences(old)).toBe(true);
+    expect(valid([])).toBe(true);
+    expect(valid(['Код', 'код', 'C++', '𐐀'.repeat(32)])).toBe(true);
+    const limit = Array.from({ length: 1000 }, (_, i) => 'w' + i);
+    expect(valid(limit)).toBe(true);
+    for (const invalid of [null, 'Код', [42], ['Код', 'Код'], ['a'], ['два слова'],
+      ['a\0b'], ['𐐀'.repeat(33)], [...limit, 'extra']]) expect(valid(invalid)).toBe(false);
+  });
+
   const rule = (name: string[]): CategoryRule => ({ name, rule: { type: 'none' } });
   const rules = [rule(['Work']), rule(['Work', 'Code']), rule(['Workshop']), rule(['Home', 'Code'])];
   test('слова считаются один раз на событие и добавляются как литералы', () => {

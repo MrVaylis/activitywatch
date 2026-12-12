@@ -17,7 +17,7 @@ afterEach(() => {
 
 const category = {
   name: ['Music & Audio'],
-  rule: { type: 'regex', regex: '^(?:Music & Audio|Spotify)$', ignore_case: true },
+  rule: { type: 'regex' as const, regex: '^(?:Music & Audio|Spotify)$', ignore_case: true },
   data: { color: '#7CB342' },
 };
 const study = { id: 'research-study', name: 'Study', categories: [category] };

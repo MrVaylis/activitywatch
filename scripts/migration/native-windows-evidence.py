@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -47,6 +48,65 @@ def write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
+BUILDER = "scripts/migration/rust-builder/native-windows"
+BUILDER_LOCK = "7b3690cdd174040695ad7b2aa8d453d72c493142ba6c83ff99c0e5115d0347e3"
+BUILD_SCRIPTS = ("scripts/migration/build-native-windows.sh", "scripts/migration/build-trust-test.sh",
+                 "scripts/migration/cargo-cache.sh", "scripts/migration/check_native_graph.py",
+                 "scripts/migration/native-windows-evidence.py", "scripts/package/native-windows-release.py")
+
+
+def builder_lock(directory: Path) -> dict:
+    path = directory / "builder.lock.json"
+    if source_file_sha256(path) != BUILDER_LOCK:
+        raise ValueError("Unexpected builder lockfile")
+    lock = json.loads(path.read_bytes())
+    for name, digest in lock["files"].items():
+        if source_file_sha256(directory / name) != digest:
+            raise ValueError(f"Builder input changed: {name}")
+    return lock
+
+
+def builder_inputs(root: Path) -> dict:
+    lock = builder_lock(root / BUILDER)
+    return {"lock_sha256": BUILDER_LOCK, "pins": lock,
+            "scripts": {name: source_file_sha256(root / name) for name in BUILD_SCRIPTS}}
+
+
+def check_environment(lock: dict, environment: dict) -> None:
+    if (not isinstance(environment, dict)
+            or set(environment) != {"packages", "installed_sha256", "components", "lock_sha256"}
+            or environment["lock_sha256"] != BUILDER_LOCK
+            or environment["packages"] != lock["debian"]["packages"]
+            or not SHA256.fullmatch(environment["installed_sha256"])
+            or environment["components"] != sorted(
+                ["cargo-x86_64-unknown-linux-gnu", "rustc-x86_64-unknown-linux-gnu",
+                 "rust-std-x86_64-unknown-linux-gnu", "rust-std-" + TARGET,
+                 "clippy-x86_64-unknown-linux-gnu", "rustfmt-x86_64-unknown-linux-gnu"])):
+        raise ValueError("Unexpected builder environment")
+
+
+def installed_environment(directory: Path = Path("/opt/aw-builder")) -> dict:
+    lock = builder_lock(directory)
+    if source_file_sha256(directory / "channel.toml") != lock["rust"]["sha256"]:
+        raise ValueError("Unexpected Rust distribution manifest")
+
+    def lines(*command):
+        return subprocess.run(command, check=True, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=30).stdout.splitlines()
+
+    installed = sorted(lines("dpkg-query", "-W", "-f=${binary:Package}\\t${Version}\\t${db:Status-Status}\\n"))
+    packages = {}
+    for entry in installed:
+        name, version, status = entry.split("\t")
+        if status == "installed":
+            packages[name.removesuffix(":amd64")] = version
+    result = {"lock_sha256": BUILDER_LOCK, "installed_sha256": source_digest({"dpkg": installed}),
+              "packages": {name: packages[name] for name in lock["debian"]["packages"]},
+              "components": sorted(lines("rustup", "component", "list", "--installed"))}
+    check_environment(lock, result)
+    return result
+
+
 def source_provenance(root: Path, revision: str, snapshot: str) -> dict:
     manifest_path = root / ".aw-build-source-manifest"
     info = manifest_path.lstat()
@@ -72,6 +132,7 @@ def source_provenance(root: Path, revision: str, snapshot: str) -> dict:
         raise ValueError("Invalid native graph pin")
     return {
         "source_manifest": manifest,
+        "builder_inputs": builder_inputs(root),
         "source_manifest_sha256": hashlib.sha256(raw).hexdigest(),
         "locks": {name: source_file_sha256(root / name) for name in LOCKS},
         "native_graph_sha256": graph,
@@ -116,13 +177,14 @@ def collect_toolchain(rust: str, bun: str, node: str) -> dict:
     result = {name: subprocess.run(command, check=True, capture_output=True, text=True,
                                    stdin=subprocess.DEVNULL, timeout=30).stdout.strip()
               for name, command in commands.items()}
-    if (not all(result.values()) or result["rust"] != rust or not rust.startswith("rustc 1.99.0 ")
+    if (not all(result.values()) or result["rust"] != rust or rust != "rustc 1.99.0 (b940084d7 2026-09-28)"
             or not result["cargo"].startswith("cargo 1.99.0 ")
-            or result["bun"] != bun or result["node"] != node
+            or result["bun"] != bun or result["node"] != node or bun != "1.4.2" or node != "v22.17.0"
             or TARGET not in result["windows_target"].splitlines()):
         raise ValueError("Unexpected build toolchain")
     result["python"] = sys.version
-    result["image_pin_status"] = "unverified-tags-and-apt-packages"
+    result["environment"] = installed_environment()
+    result["image_pin_status"] = "locked-inputs-runtime-unattested"
     paths = {}
     for name in TOOL_HASH_NAMES:
         if name in {"rustc", "cargo"}:
@@ -193,9 +255,22 @@ def npm_components(path: Path) -> list[dict]:
     return components
 
 
-def make_sbom(root: Path, version: str) -> dict:
+def pe_inventory(directory: Path) -> dict:
+    # Читаем таблицы PE без запуска бинарников. Один разборщик для сборки и упаковки.
+    reader = runpy.run_path(str(Path(__file__).resolve().parents[1] / "package/native-windows-release.py"))
+    return {name: reader["pe_imports"](directory / name) for name in BINARIES}
+
+
+def make_sbom(root: Path, version: str, imports: dict | None = None) -> dict:
     # Консервативный полный lock-инвентарь, включая build/dev/другие targets.
     candidates = [*cargo_components(root / LOCKS[0]), *npm_components(root / LOCKS[1])]
+    if imports is not None:
+        for name in BINARIES:
+            candidates.append({"type": "application", "name": name, "version": version,
+                               "properties": [{"name": "aw:peImport", "value": dll} for dll in imports[name]]})
+        for dll in sorted(set().union(*imports.values())):
+            candidates.append({"type": "library", "name": dll,
+                               "properties": [{"name": "aw:source", "value": "pe-import-table"}]})
     unique = {json.dumps(item, sort_keys=True): item for item in candidates}
     return {
         "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
@@ -231,6 +306,10 @@ def main(argv: list[str] | None = None) -> int:
         if ("research" in args.version.lower()) != research or research != (os.environ.get("AW_RESEARCH_EDITION") == "true"):
             raise ValueError("Research Edition does not match product version")
         provenance = source_provenance(args.root, args.revision, args.snapshot)
+        if any((args.rust, args.bun, args.node)):
+            if not all((args.rust, args.bun, args.node)):
+                raise ValueError("Incomplete preflight toolchain")
+            provenance["toolchain"] = collect_toolchain(args.rust, args.bun, args.node)
         digest = source_digest(provenance)
         if args.preflight:
             print(digest)
@@ -244,9 +323,10 @@ def main(argv: list[str] | None = None) -> int:
         files = {name: source_file_sha256(args.binaries / name) for name in BINARIES}
         webui = webui_version_evidence(args.root, args.version, args.revision, args.snapshot,
                                        args.expected_webui_manifest_sha256)
-        toolchain = collect_toolchain(args.rust, args.bun, args.node)
-        sbom = make_sbom(args.root, args.version)
-        if source_provenance(args.root, args.revision, args.snapshot) != provenance:
+        imports = pe_inventory(args.binaries)
+        sbom = make_sbom(args.root, args.version, imports)
+        if source_provenance(args.root, args.revision, args.snapshot) != {
+                key: value for key, value in provenance.items() if key != "toolchain"}:
             raise ValueError("Source inputs changed while generating evidence")
         if webui_version_evidence(args.root, args.version, args.revision, args.snapshot,
                                   args.expected_webui_manifest_sha256) != webui:
@@ -266,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
                 "schema": 4, "edition": "research" if research else "standard", "version": args.version, "target": TARGET,
                 "revision": args.revision, "source_snapshot_sha256": args.snapshot,
                 **provenance, "source_preflight_sha256": digest,
-                "toolchain": toolchain, "binaries": files, "webui": webui,
+                "pe_imports": imports, "binaries": files, "webui": webui,
                 "sbom_sha256": sha256(args.output / "sbom.cdx.json"),
             })
         except (OSError, ValueError, KeyError):

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use aw_datastore::{Datastore, DatastoreError, DurableMutation};
+use aw_datastore::{DatastoreError, DurableMutation, DurablePolicy};
+use aw_models::Bucket as StoredBucket;
 use chrono::{DateTime, Utc};
 use serde::de::{value::MapAccessDeserializer, Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -179,6 +180,16 @@ pub(super) fn input_data<'de, D: Deserializer<'de>>(
     Ok(fields.into_iter().collect())
 }
 
+fn valid_window(app: &str, title: Option<&str>) -> bool {
+    valid_app(app)
+        && app.to_lowercase() == app
+        && if browser(app) {
+            title.is_some_and(|label| study_data().0.contains(label))
+        } else {
+            title.is_none_or(str::is_empty)
+        }
+}
+
 fn valid_data(kind: &str, data: &Map<String, Value>) -> bool {
     match kind {
         "afkstatus" => {
@@ -193,18 +204,9 @@ fn valid_data(kind: &str, data: &Map<String, Value>) -> bool {
             let Some(app) = data.get("app").and_then(Value::as_str) else {
                 return false;
             };
-            if !valid_app(app) || app.to_lowercase() != app {
-                return false;
-            }
             match data.get("title") {
-                None => data.len() == 1 && !browser(app),
-                Some(Value::String(title)) if data.len() == 2 => {
-                    if browser(app) {
-                        study_data().0.contains(title)
-                    } else {
-                        title.is_empty()
-                    }
-                }
+                None => data.len() == 1 && valid_window(app, None),
+                Some(Value::String(title)) => data.len() == 2 && valid_window(app, Some(title)),
                 _ => false,
             }
         }
@@ -219,9 +221,21 @@ pub(super) fn valid_batch(bucket: &aw_models::Bucket, events: &[aw_models::Event
             .all(|event| valid_data(&bucket._type, &event.data))
 }
 
-pub(super) fn check_mutation(
-    datastore: &Datastore,
-    id: &str,
+pub(super) const POLICY: DurablePolicy = DurablePolicy {
+    check_mutation,
+    check_batch: |bucket, events| require_valid(valid_batch(bucket, events)),
+};
+
+fn require_valid(valid: bool) -> Result<(), DatastoreError> {
+    if valid {
+        Ok(())
+    } else {
+        Err(DatastoreError::InvalidEvent("invalid research data".into()))
+    }
+}
+
+fn check_mutation(
+    current: Option<&StoredBucket>,
     mutation: &DurableMutation,
 ) -> Result<(), DatastoreError> {
     use DurableMutation::*;
@@ -237,31 +251,32 @@ pub(super) fn check_mutation(
             data,
         } => {
             valid_bucket(bucket_type, client, data)
-                && datastore.get_bucket(id)?._type.as_str() == bucket_type.as_str()
+                && current.is_some_and(|bucket| bucket._type == *bucket_type)
         }
-        Events(events) => valid_batch(&datastore.get_bucket(id)?, events),
+        Events(events) => current.is_some_and(|bucket| valid_batch(bucket, events)),
         Heartbeat(event, _) | UpdateEvent(event) => {
-            valid_batch(&datastore.get_bucket(id)?, std::slice::from_ref(event))
+            current.is_some_and(|bucket| valid_batch(bucket, std::slice::from_ref(event)))
         }
         CompareAndUpdateEvent {
             event,
             expected_event,
-        } => {
-            let bucket = datastore.get_bucket(id)?;
-            valid_batch(&bucket, std::slice::from_ref(event))
+        } => current.is_some_and(|bucket| {
+            valid_batch(bucket, std::slice::from_ref(event))
                 && valid_data(&bucket._type, &expected_event.data)
-        }
+        }),
+        // Удаление не добавляет данных и остаётся доступным для очистки.
         DeleteBucket | DeleteEvents(_) | CompareAndDeleteEvent { .. } => true,
     };
-    if valid {
-        Ok(())
-    } else {
-        Err(DatastoreError::InvalidEvent("invalid research data".into()))
-    }
+    require_valid(valid)
 }
 
 impl Event {
-    fn sanitize(&mut self, kind: &str, apps: &mut BTreeMap<String, usize>) -> Result<(), ()> {
+    fn sanitize(
+        &mut self,
+        kind: &str,
+        apps: &mut BTreeMap<String, usize>,
+        approved: &BTreeSet<String>,
+    ) -> Result<(), ()> {
         let nanos = decimal(&self.duration_ns)?;
         let seconds = nanos as f64 / 1_000_000_000.0;
         if (self.duration - seconds).abs() > seconds.max(1.0) * f64::EPSILON {
@@ -285,11 +300,10 @@ impl Event {
                 Ok(())
             }
             "currentwindow" => {
-                let (labels, approved) = study_data();
                 let category = match self.data.remove("title") {
                     None => None,
                     Some(Field::Text(text)) if text.is_empty() => None,
-                    Some(Field::Text(text)) if labels.contains(&text) => Some(text),
+                    Some(Field::Text(text)) => Some(text),
                     _ => return Err(()),
                 };
                 if self.data.len() != 1 {
@@ -298,7 +312,7 @@ impl Event {
                 let Some(Field::Text(app)) = self.data.get_mut("app") else {
                     return Err(());
                 };
-                if !valid_app(app) {
+                if !valid_window(app, category.as_deref()) {
                     return Err(());
                 }
                 // Вне утверждённого словаря нельзя отличить импортированный
@@ -319,13 +333,40 @@ impl Event {
 }
 
 pub(crate) fn sanitize(bytes: Vec<u8>) -> Result<Vec<u8>, ()> {
+    sanitize_part(bytes, &study_data().1, &mut ArchivePolicy::default())
+}
+
+#[cfg(test)]
+pub(super) fn sanitize_with_apps(
+    bytes: Vec<u8>,
+    approved: &BTreeSet<String>,
+) -> Result<Vec<u8>, ()> {
+    sanitize_part(bytes, approved, &mut ArchivePolicy::default())
+}
+
+#[derive(Default)]
+pub(crate) struct ArchivePolicy {
+    apps: BTreeMap<String, usize>,
+    sources: BTreeMap<String, String>,
+}
+
+impl ArchivePolicy {
+    pub(crate) fn apply(&mut self, bytes: Vec<u8>) -> Result<Vec<u8>, ()> {
+        sanitize_part(bytes, &study_data().1, self)
+    }
+}
+
+fn sanitize_part(
+    bytes: Vec<u8>,
+    approved: &BTreeSet<String>,
+    policy: &mut ArchivePolicy,
+) -> Result<Vec<u8>, ()> {
     if bytes.len() > MAX_BYTES {
         return Err(());
     }
     let Object(input): Object<Export> = serde_json::from_slice(&bytes).map_err(|_| ())?;
     let mut buckets = BTreeMap::new();
     let mut ids = BTreeSet::new();
-    let mut apps = BTreeMap::new();
     for (key, Object(mut bucket)) in input.buckets {
         // Идентичность задаёт тип сборщика. Даже префикс исходного ключа
         // может содержать имя участника и не должен попасть в результат.
@@ -340,13 +381,23 @@ pub(crate) fn sanitize(bytes: Vec<u8>) -> Result<Vec<u8>, ()> {
             return Err(());
         }
         bucket.id = format!("{client}_{HOST}");
+        if policy
+            .sources
+            .insert(bucket.id.clone(), key.clone())
+            .is_some_and(|prior| prior != key)
+        {
+            return Err(());
+        }
         bucket.hostname = HOST.into();
         for Object(event) in &mut bucket.events {
             let id = decimal(&event.id)?;
             if id == 0 || ids.len() >= MAX_EVENTS || !ids.insert(id) {
                 return Err(());
             }
-            event.sanitize(&bucket.kind, &mut apps)?;
+            event.sanitize(&bucket.kind, &mut policy.apps, approved)?;
+            if policy.apps.len() > 65_536 {
+                return Err(());
+            }
         }
         if buckets.insert(bucket.id.clone(), Object(bucket)).is_some() {
             return Err(());
@@ -453,9 +504,29 @@ mod tests {
     }
 
     #[test]
+    fn archive_keeps_aliases_and_rejects_invalid_tail_and_source_collision() {
+        let mut policy = ArchivePolicy::default();
+        let mut apply = |name: &str, app: &str| {
+            let mut item = window();
+            item["id"] = json!(name);
+            item["events"][0]["data"]["app"] = json!(app);
+            let bytes = serde_json::to_vec(&json!({"buckets":{(name):item}})).unwrap();
+            sanitize_part(bytes, &BTreeSet::new(), &mut policy)
+        };
+        let first = apply("a", "first.exe").unwrap();
+        let second = apply("a", "second.exe").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(second, apply("a", "second.exe").unwrap());
+        assert!(apply("a", "invalid").is_err());
+        assert!(apply("b", "first.exe").is_err());
+    }
+
+    #[test]
     fn accepts_the_excluded_label_without_raw_titles() {
         let mut bucket = window();
         bucket["events"][0]["data"]["title"] = json!("excluded");
+        assert!(export(vec![bucket.clone()]).is_err());
+        bucket["events"][0]["data"]["app"] = json!("chrome.exe");
         let value = export(vec![bucket]).unwrap();
         assert_eq!(
             value["buckets"]["aw-watcher-window_research-participant"]["events"][0]["data"]
@@ -533,6 +604,9 @@ mod tests {
     fn rejects_unknown_data_and_unfiltered_windows_atomically() {
         for data in [
             json!({"app": "code.exe", "title": "document"}),
+            json!({"app": "chrome.exe"}),
+            json!({"app": "chrome.exe", "title": ""}),
+            json!({"app": "Chrome.exe", "title": "excluded"}),
             json!({"app": "code.exe", "title": null}),
             json!({"app": "code.exe", "url": ""}),
             json!({"app": "code.exe", "extra": {"url": "private"}}),

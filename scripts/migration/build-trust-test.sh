@@ -147,7 +147,14 @@ else
         -cf - -C "$REPO_ROOT" . | tar -xf - -C "$snapshot_stage"
 fi
 
-snapshot_sha256="$(tar -cf - -C "$snapshot_stage" . | sha256sum | awk '{print $1}')"
+snapshot_options=()
+if [[ "${AW_TBUILD_IMAGE:-}" == "$REPO_ROOT/scripts/migration/rust-builder/native-windows" ]]; then
+    # Время создания каталога, uid/gid и порядок обхода не входят в идентичность исходников.
+    snapshot_options=(--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner)
+    submodule_status="$(git -C "$REPO_ROOT" submodule foreach --quiet --recursive \
+        'printf " %s %s\n" "$sha1" "$displaypath"')"
+fi
+snapshot_sha256="$(LC_ALL=C tar "${snapshot_options[@]}" -cf - -C "$snapshot_stage" . | sha256sum | awk '{print $1}')"
 root_status_sha256="none"
 if [[ -n "$root_status" ]]; then
     root_status_sha256="$(printf '%s\n' "$root_status" | sha256sum | awk '{print $1}')"
@@ -214,7 +221,7 @@ set -e
 
 rm -rf -- "$snapshot"
 
-if ! sudo -n -E tbuild prune; then
+if [[ "${AW_SKIP_PRUNE:-0}" != 1 ]] && ! sudo -n -E tbuild prune; then
     printf 'build-trust-test: не удалось очистить устаревшие source snapshots\n' >&2
 fi
 

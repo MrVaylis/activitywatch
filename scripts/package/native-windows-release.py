@@ -126,6 +126,57 @@ def check_pe(path: Path, *, installer: bool = False) -> None:
             raise ValueError(f"Missing executable entrypoint: {path.name}")
 
 
+def pe_imports(path: Path) -> list[str]:
+    """Прямые и отложенные импорты PE32+. Динамическая загрузка требует отдельной приёмки."""
+    check_pe(path)
+    with path.open("rb") as stream:
+        stream.seek(60)
+        stream.seek(struct.unpack("<I", stream.read(4))[0])
+        coff = stream.read(24)
+        count = struct.unpack_from("<H", coff, 6)[0]
+        optional = stream.read(struct.unpack_from("<H", coff, 20)[0])
+        n = struct.unpack_from("<I", optional, 108)[0]
+        sections = [struct.unpack_from("<IIII", stream.read(40), 8) for _ in range(count)]
+
+        def read_rva(rva, size, *, string=False):
+            matches = [(offset + rva - start, raw - (rva - start))
+                       for _, start, raw, offset in sections if start <= rva < start + raw]
+            if len(matches) != 1 or (not string and matches[0][1] < size):
+                raise ValueError("Invalid PE import address")
+            offset, available = matches[0]
+            stream.seek(offset)
+            data = stream.read(min(size, available))
+            if len(data) != min(size, available):
+                raise ValueError("Truncated PE import data")
+            return data
+
+        names = set()
+        for index, stride, name_offset in ((1, 20, 12), (13, 32, 4)):
+            if index >= n:
+                continue
+            address, length = struct.unpack_from("<II", optional, 112 + index * 8)
+            if not address and not length:
+                continue
+            if not address or not stride <= length <= 16 * 1024 * 1024:
+                raise ValueError("Invalid PE import directory")
+            for pos in range(0, min(length // stride, 4096) * stride, stride):
+                entry = read_rva(address + pos, stride)
+                if not any(entry):
+                    break
+                if index == 13 and struct.unpack_from("<I", entry)[0] != 1:
+                    raise ValueError("Unsupported delay import format")
+                name_rva = struct.unpack_from("<I", entry, name_offset)[0]
+                dll, nul, _ = read_rva(name_rva, 256, string=True).partition(b"\0")
+                if not nul or not re.fullmatch(rb"[a-z0-9_][a-z0-9_.-]*\.dll", dll.lower()):
+                    raise ValueError("Invalid PE DLL name")
+                names.add(dll.decode("ascii").lower())
+            else:
+                raise ValueError("Missing PE import terminator")
+        if not names:
+            raise ValueError("No native PE imports")
+        return sorted(names)
+
+
 def pe_signing_layout(path: Path, *, installer: bool) -> tuple[int, int, int, int, int]:
     check_pe(path, installer=installer)
     with path.open("rb") as stream:
@@ -227,13 +278,13 @@ def check_evidence(directory: Path, expected_digest: str, expected_revision: str
     if set(locks) != LOCKS or any(not HEX256.fullmatch(value) for value in locks.values()):
         raise ValueError("Missing pinned lockfile evidence")
     toolchain = evidence.get("toolchain", {})
-    if (set(toolchain) != TOOLCHAIN_FIELDS | {"tool_sha256"}
+    if (set(toolchain) != TOOLCHAIN_FIELDS | {"tool_sha256", "environment"}
             or any(not isinstance(toolchain[key], str) or not toolchain[key].strip() for key in TOOLCHAIN_FIELDS)
             or not isinstance(toolchain["tool_sha256"], dict)
             or set(toolchain["tool_sha256"]) != TOOL_HASH_NAMES
             or any(not isinstance(value, str) or not HEX256.fullmatch(value) for value in toolchain["tool_sha256"].values())
-            or toolchain["image_pin_status"] != "unverified-tags-and-apt-packages"
-            or not toolchain["rust"].startswith("rustc 1.99.0 ") or not toolchain["cargo"].startswith("cargo 1.99.0 ")
+            or toolchain["image_pin_status"] != "locked-inputs-runtime-unattested"
+            or toolchain["rust"] != "rustc 1.99.0 (b940084d7 2026-09-28)" or not toolchain["cargo"].startswith("cargo 1.99.0 ")
             or toolchain["bun"] != "1.4.2" or toolchain["node"] != "v22.17.0"
             or "x86_64-pc-windows-gnu" not in toolchain["windows_target"].splitlines()):
         raise ValueError("Missing or incompatible compiler/toolchain evidence")
@@ -246,16 +297,21 @@ def check_evidence(directory: Path, expected_digest: str, expected_revision: str
     native_graph = evidence.get("native_graph_sha256")
     if not isinstance(native_graph, str) or not HEX256.fullmatch(native_graph):
         raise ValueError("Missing native graph identity")
-    provenance = {key: evidence[key] for key in ("source_manifest", "source_manifest_sha256", "locks", "native_graph_sha256", "packaging_inputs")}
+    provenance = {key: evidence[key] for key in ("source_manifest", "source_manifest_sha256", "locks",
+                                                 "native_graph_sha256", "packaging_inputs", "builder_inputs", "toolchain")}
     source_digest = hashlib.sha256(json.dumps(provenance, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     if source_digest != evidence.get("source_preflight_sha256"):
         raise ValueError("Source preflight digest mismatch")
     if set(evidence.get("binaries", {})) != set(BINARIES):
         raise ValueError("Unexpected native binary set")
     for name in BINARIES:
-        check_pe(directory / name)
+        _, _, cert_offset, cert_size, _ = pe_signing_layout(directory / name, installer=False)
+        if cert_offset or cert_size:
+            raise ValueError("Expected unsigned PE input")
         if evidence["binaries"][name] != sha256(directory / name):
             raise ValueError(f"Binary digest mismatch: {name}")
+    if evidence.get("pe_imports") != {name: pe_imports(directory / name) for name in BINARIES}:
+        raise ValueError("PE imports differ from build evidence")
     sbom = directory / "sbom.cdx.json"
     if not regular(sbom) or sbom.stat().st_size > 16 * 1024 * 1024 or evidence.get("sbom_sha256") != sha256(sbom):
         raise ValueError("SBOM digest mismatch or invalid file")
@@ -267,6 +323,10 @@ def check_source_inventory(source_root: Path, evidence: dict, sbom: bytes) -> No
     # Код генератора берём только из дерева самого упаковщика. Из snapshot
     # читаются данные, включая оба lockfile и pin именно штатного графа.
     generator = runpy.run_path(str(ROOT / "scripts/migration/native-windows-evidence.py"))
+    inputs = generator["builder_inputs"](source_root)
+    if evidence["builder_inputs"] != inputs or inputs != generator["builder_inputs"](ROOT):
+        raise ValueError("Builder inputs differ from trusted packaging checkout")
+    generator["check_environment"](inputs["pins"], evidence["toolchain"]["environment"])
     pin = source_root / generator["GRAPH_PIN"]
     if not regular(pin) or pin.read_text(encoding="ascii").strip() != evidence["native_graph_sha256"]:
         raise ValueError("Standard native graph pin mismatch")
@@ -280,7 +340,7 @@ def check_source_inventory(source_root: Path, evidence: dict, sbom: bytes) -> No
                 raise ValueError(f"SBOM lockfile digest mismatch: {name}")
 
     check_locks()
-    expected_bom = generator["make_sbom"](source_root, evidence["version"])
+    expected_bom = generator["make_sbom"](source_root, evidence["version"], evidence["pe_imports"])
     check_locks()
     if not expected_bom["components"] or json.loads(sbom) != expected_bom:
         raise ValueError("SBOM does not match the complete pinned lockfile inventory")
@@ -370,6 +430,78 @@ def zip_stage(stage: Path, output: Path, expected: dict, edition: str = "standar
     require_inventory(stage, expected)
 
 
+def review_template(evidence: dict, digest: str, sbom: dict) -> dict:
+    # По одному отпечатку рассмотренного текста лицензии на пакет и системную DLL.
+    licenses = {}
+    for component in sbom["components"]:
+        if "purl" in component:
+            licenses[component["purl"]] = None
+        elif component["type"] == "library":
+            licenses["windows:" + component["name"]] = None
+    return {"schema": 1, "evidence_sha256": digest, "sbom_sha256": evidence["sbom_sha256"],
+            "product_license_sha256": evidence["packaging_inputs"]["LICENSE.txt"],
+            "builder_lock_sha256": evidence["builder_inputs"]["lock_sha256"],
+            "trust_test_log_sha256": [None, None], "license_text_sha256": licenses,
+            "clean_builds_and_cache_reviewed": False, "builder_provenance_reviewed": False,
+            "runtime_dependencies_and_licenses_approved": False}
+
+
+def compare_builds(first: Path, second: Path, expected: dict) -> None:
+    if first.samefile(second):
+        raise ValueError("Two distinct build directories required")
+    other = inventory(second, BUILD_FILES)
+    changed = [name for name in sorted(expected)
+               if other[name] != expected[name] or (first / name).samefile(second / name)]
+    if changed:
+        raise ValueError("Different or shared unsigned build files: " + ", ".join(changed))
+
+
+def check_signing_review(args, approved: Path, evidence: dict, expected: dict) -> None:
+    compare_builds(args.input, args.repeat_input, expected)
+    if (not regular(args.review) or args.review.stat().st_size > 4 * 1024 * 1024
+            or not HEX256.fullmatch(args.expected_review_sha256)):
+        raise ValueError("Missing signing review")
+    raw = args.review.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != args.expected_review_sha256:
+        raise ValueError("Signing review digest mismatch")
+    review = json.loads(raw)
+    sbom = json.loads((approved / "sbom.cdx.json").read_bytes())
+    template = review_template(evidence, args.expected_evidence_sha256, sbom)
+    logs = review["trust_test_log_sha256"]
+    licenses = review["license_text_sha256"]
+    if (not isinstance(logs, list) or len(logs) != 2 or logs[0] == logs[1]
+            or not isinstance(licenses, dict) or set(licenses) != set(template["license_text_sha256"])
+            or any(not isinstance(value, str) or not HEX256.fullmatch(value) or value == "0" * 64
+                   for value in [*logs, *licenses.values()])):
+        raise ValueError("Incomplete trust-test or license review")
+    template.update(trust_test_log_sha256=logs, license_text_sha256=licenses,
+                    clean_builds_and_cache_reviewed=True, builder_provenance_reviewed=True,
+                    runtime_dependencies_and_licenses_approved=True)
+    if json.dumps(review, sort_keys=True) != json.dumps(template, sort_keys=True):
+        raise ValueError("Signing review is not approved for this candidate")
+    # Внешние материалы адресуются только по SHA-256 и не попадают в поставку.
+    for digest in set(licenses.values()):
+        path = args.review_files / digest
+        if not regular(path) or not path.stat().st_size or sha256(path) != digest:
+            raise ValueError("License text digest mismatch")
+    samples = [item["hashes"][0]["content"] for item in sbom["components"]
+               if item.get("purl", "").startswith("pkg:cargo/serde@") and item.get("hashes")]
+    if len(samples) != 1:
+        raise ValueError("Missing or ambiguous Cargo cache sample")
+    for index, digest in enumerate(logs):
+        path = args.review_files / digest
+        if not regular(path) or sha256(path) != digest:
+            raise ValueError("Build log digest mismatch")
+        sample = samples[0]
+        before = sample if index else f"(?:missing|{sample})"
+        receipt = re.compile((f"aw-native-complete evidence={args.expected_evidence_sha256} "
+                              f"cache_before={before} cache_after={sample}").encode("ascii"))
+        with path.open("rb") as stream:
+            matches = sum(bool(receipt.fullmatch(line.rstrip(b"\r\n"))) for line in stream)
+        if matches != 1 or sha256(path) != digest:
+            raise ValueError("Missing or ambiguous build and cache receipt")
+
+
 def release(args: argparse.Namespace) -> None:
     source = args.input.absolute()
     destination = args.output.absolute()
@@ -395,6 +527,7 @@ def release(args: argparse.Namespace) -> None:
         edition = release_edition(version)
         if edition != getattr(args, "edition", "standard"):
             raise ValueError("Selected edition does not match build evidence")
+        check_signing_review(args, approved, evidence, source_inventory)
         launch = LAUNCH_COMMAND if edition == "standard" else LAUNCH_COMMAND.replace(
             b"--profile default", b"--profile research --port 5667")
         name = f"activitywatch-native-{version}-windows-x86_64"
@@ -471,6 +604,7 @@ def release(args: argparse.Namespace) -> None:
             "webui": evidence["webui"],
             "authenticode_signer_sha256": args.expected_authenticode_sha256,
             "manifest_key_sha256": args.expected_manifest_key_sha256,
+            "signing_review_sha256": args.expected_review_sha256,
             "installer_toolchain": builder_report,
             "pe_signing_integrity": pe_integrity,
             "files": release_files,
@@ -490,8 +624,33 @@ def release(args: argparse.Namespace) -> None:
         publish_new_directory(payload, destination)
 
 
+def compare(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Сравнить две сборки, вывести незаполненный JSON для ревью без подписи")
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--repeat-input", type=Path, required=True)
+    parser.add_argument("--source-root", type=Path, default=ROOT)
+    parser.add_argument("--expected-revision", required=True)
+    parser.add_argument("--expected-snapshot", required=True)
+    args = parser.parse_args(argv)
+    try:
+        expected = inventory(args.input, BUILD_FILES)
+        digest = expected["native-build-evidence.json"]["sha256"]
+        evidence = check_evidence(args.input, digest, args.expected_revision, args.expected_snapshot, args.source_root)
+        compare_builds(args.input, args.repeat_input, expected)
+        result = review_template(evidence, digest, json.loads((args.input / "sbom.cdx.json").read_bytes()))
+        require_inventory(args.input, expected)
+        print(json.dumps(result, sort_keys=True, indent=2))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f"Native Windows comparison failed: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["compare"]:
+        return compare(argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Для сравнения без подписи используйте compare --help")
     parser.add_argument("--edition", choices=["standard", "research"], default="standard")
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, default=ROOT,
@@ -500,6 +659,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-evidence-sha256", required=True, help="Independently approved build evidence SHA-256")
     parser.add_argument("--expected-revision", required=True)
     parser.add_argument("--expected-snapshot", required=True)
+    parser.add_argument("--repeat-input", type=Path, required=True, help="Second clean unsigned build directory")
+    parser.add_argument("--review", type=Path, required=True, help="Completed independent signing review JSON")
+    parser.add_argument("--review-files", type=Path, required=True,
+                        help="Directory of license texts and two ordered trust-test logs named by SHA-256")
+    parser.add_argument("--expected-review-sha256", required=True, help="Independently approved signing review digest")
     parser.add_argument("--expected-authenticode-sha256", required=True, help="Approved SHA-256 fingerprint of signer certificate (DER)")
     parser.add_argument("--expected-manifest-key-sha256", required=True, help="Approved SHA-256 fingerprint of Ed25519 public key (DER SPKI)")
     parser.add_argument("--expected-compiler-sha256", required=True, help="Approved SHA-256 of Inno Setup compiler")

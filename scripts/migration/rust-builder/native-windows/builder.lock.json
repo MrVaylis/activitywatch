@@ -1,0 +1,49 @@
+{
+  "debian": {
+    "archive": "https://snapshot.debian.org/archive/debian/20261115T000000Z/",
+    "inrelease_sha256": "77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa",
+    "packages": {
+      "binutils-mingw-w64-x86-64": "2.40-2+10.4",
+      "ca-certificates": "20250419~deb12u1",
+      "gcc-mingw-w64-base": "12.2.0-14+deb12u1+25.2+b1",
+      "gcc-mingw-w64-x86-64": "12.2.0-14+25.2",
+      "gcc-mingw-w64-x86-64-posix": "12.2.0-14+deb12u1+25.2+b1",
+      "gcc-mingw-w64-x86-64-posix-runtime": "12.2.0-14+deb12u1+25.2+b1",
+      "gcc-mingw-w64-x86-64-win32": "12.2.0-14+deb12u1+25.2+b1",
+      "gcc-mingw-w64-x86-64-win32-runtime": "12.2.0-14+deb12u1+25.2+b1",
+      "mingw-w64-common": "10.0.0-3",
+      "mingw-w64-x86-64-dev": "10.0.0-3",
+      "python3": "3.11.2-1+b1"
+    },
+    "packages_xz_sha256": "9e0b5aabb2465b3d2e7a7fe27f9913846277833f7a2826e7767acccff5b588c5",
+    "suite": "bookworm"
+  },
+  "files": {
+    "Dockerfile": "fe9a633fbc1a6ed8be472d07c15b11bae1c5cf4ade98b943a31e8a3833c3ea8a",
+    "install.py": "4a813bf2cd5775c322fadf260976bee9b68d65c5dcbb6bba9fccee9dfef5012f"
+  },
+  "images": {
+    "node:22.17.0-bookworm-slim": "sha256:358a55f9683d8444a810bf36ff1ea4f60522f55a82cada25f7eabdf79e445226",
+    "oven/bun:1.4.2": "sha256:296a79bbc988bb0a91ef11099af70a78a8cba98b73fd53f7b2a7715b7c86ced2",
+    "rust:1.99.0-bookworm": "sha256:b36c246742b4d323472588f789601be34eb4af053255e2af53969078ee8dcec7"
+  },
+  "platform": "linux/amd64",
+  "rust": {
+    "components": {
+      "clippy-preview": {
+        "sha256": "982442e32ad8dd3f0bb3a30db74038da5f71fd9bf1a865cc71da8ea5d4ec71ec",
+        "target": "x86_64-unknown-linux-gnu"
+      },
+      "rust-std": {
+        "sha256": "a2382bf189d5621e09db647da419a8e1d4c604d60941cb116da00ce34042b1dd",
+        "target": "x86_64-pc-windows-gnu"
+      },
+      "rustfmt-preview": {
+        "sha256": "b22c09ab9e258ec5571da170d88bd1624a4ea602e6d70d95720c5b47494cadce",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    "manifest": "https://static.rust-lang.org/dist/channel-rust-1.99.0.toml",
+    "sha256": "ce6dddc886364f8d786514771212cebe9b731ba82d6b859951c6b0ccc516b6a2"
+  }
+}

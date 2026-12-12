@@ -9,6 +9,7 @@
   import { downloadFixture } from '#lib/activity/download.ts';
   import { researchEdition } from '#lib/activity/research.ts';
   import { NativeReadClient } from '#lib/api/native-data.ts';
+  import { transferError } from '#lib/api/native-archive.ts';
   import { hostSelection, resolveOverlap, shouldResetSavedViewFilters, viewWidgets } from '#lib/activity/m6-model.ts';
   import { NativeM6Client, safeM6Error, type M6Snapshot } from '#lib/api/native-m6.ts';
   import { loadDataset } from '#lib/activity/dataset.ts';
@@ -60,6 +61,7 @@
   let controlError = $state('');
   let exportError = $state('');
   let exporting = $state(false);
+  let exportProgress = $state('');
   let exportController: AbortController | null = null;
 
   const periodOptions = [
@@ -407,14 +409,15 @@
     const controller = new AbortController();
     exportController = controller;
     exporting = true;
+    exportProgress = 'Подготовка экспорта…';
     exportError = '';
     try {
       if (api instanceof NativeReadClient && profileId && mode === 'durable') {
         const client = await api.bind(controller.signal, profileId, mode);
-        const content = await client.exportJson(controller.signal, researchEdition, id);
+        const content = await client.exportFile(controller.signal, researchEdition, text => exportProgress = text, id);
         if (!controller.signal.aborted && params.id === id && request.status === 'success' &&
           request.data?.profileId === profileId && request.data?.sourceMode === mode)
-          downloadFixture('activitywatch-bucket.json', content, 'application/json');
+          downloadFixture(typeof content === 'string' ? 'aw-bucket-export.json' : 'aw-bucket-export.awarchive', content, 'application/json');
         return;
       }
       if (researchEdition) throw new Error('Для экспорта необходим исследовательский профиль.');
@@ -429,7 +432,7 @@
         );
     } catch (error) {
       if (!controller.signal.aborted)
-        exportError = error instanceof Error ? error.message : 'Ошибка экспорта';
+        exportError = transferError(error);
     } finally {
       exporting = false;
       if (exportController === controller) exportController = null;
@@ -756,7 +759,12 @@
         </details>
         <Button variant="outline" disabled={exporting} onclick={exportBucket}
           >{exporting ? 'Экспорт…' : 'JSON всего источника'}</Button
-        >{#if exportError}<p role="alert" class="text-sm text-red-600 dark:text-red-400">
+        >
+        {#if exporting}
+          <span role="status">{exportProgress}</span>
+          <Button variant="outline" onclick={() => exportController?.abort()}>Отменить экспорт</Button>
+        {/if}
+        {#if exportError}<p role="alert" class="text-sm text-red-600 dark:text-red-400">
             {exportError}
           </p>{/if}</Card
       >

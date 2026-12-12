@@ -7,6 +7,7 @@
   import { downloadFixture } from '#lib/activity/download.ts';
   import { researchEdition } from '#lib/activity/research.ts';
   import { NativeReadClient } from '#lib/api/native-data.ts';
+  import { transferError } from '#lib/api/native-archive.ts';
   import Button from '#lib/components/ui/button.svelte';
   import Card from '#lib/components/ui/card.svelte';
   import Badge from '#lib/components/ui/badge.svelte';
@@ -23,6 +24,7 @@
     return [...byHost.entries()].sort(([a], [b]) => a.localeCompare(b));
   });
   let exporting = $state(false);
+  let progress = $state('');
   let exportError = $state('');
   let controller: AbortController | null = null;
   let bound = $state.raw<NativeReadClient | undefined>(undefined);
@@ -35,6 +37,7 @@
   }
 
   function reload(): void {
+    controller?.abort();
     api.invalidateData();
     void request.load(loadBuckets);
   }
@@ -47,16 +50,24 @@
     };
   });
 
-  async function exportAll(): Promise<void> {
+  async function exportData(bucketId?: string, archive = false): Promise<void> {
     if (exporting) return;
     const operation = new AbortController();
     controller = operation;
     exporting = true;
+    progress = bucketId ? 'Подготовка CSV…' : 'Подготовка экспорта…';
     exportError = '';
     try {
+      if (bucketId !== undefined) {
+        if (!bound || researchEdition) throw new Error('Выгрузка CSV недоступна.');
+        const content = await bound.exportCsv(operation.signal, bucketId);
+        if (!operation.signal.aborted) downloadFixture('aw-bucket-export.csv', content, 'text/csv;charset=utf-8');
+        return;
+      }
       if (bound?.mode === 'durable') {
-        const content = await bound.exportJson(operation.signal, researchEdition);
-        if (!operation.signal.aborted) downloadFixture('activitywatch-buckets.json', content, 'application/json');
+        const content = await bound.exportFile(operation.signal, researchEdition, text => progress = text, undefined, archive);
+        if (!operation.signal.aborted) downloadFixture(
+          typeof content === 'string' ? 'aw-buckets-export.json' : 'aw-buckets-export.awarchive', content, 'application/json');
         return;
       }
       if (researchEdition) throw new Error('Для экспорта необходим исследовательский профиль.');
@@ -69,7 +80,7 @@
         );
     } catch (error) {
       if (!operation.signal.aborted)
-        exportError = error instanceof Error ? error.message : 'Ошибка экспорта';
+        exportError = transferError(error);
     } finally {
       exporting = false;
       if (controller === operation) controller = null;
@@ -88,12 +99,20 @@
     </div>
     <div class="flex flex-wrap gap-2">
       <Button variant="outline" onclick={reload} disabled={exporting}>Обновить</Button><Button
-        onclick={exportAll}
+        onclick={() => exportData()}
         disabled={request.status !== 'success' || exporting}
-        >{exporting ? 'Экспорт…' : 'Экспорт всех JSON'}</Button
+        >Экспорт всех JSON</Button
       >
+      {#if bound?.mode === 'durable'}
+        <Button variant="outline" onclick={() => exportData(undefined, true)}
+          disabled={request.status !== 'success' || exporting}>Экспорт архива</Button>
+      {/if}
+      {#if exporting}
+        <Button variant="outline" onclick={() => controller?.abort()}>Отменить экспорт</Button>
+      {/if}
     </div>
   </div>
+  {#if exporting}<p role="status">{progress}</p>{/if}
   {#if exportError}<p role="alert" class="text-sm text-red-600 dark:text-red-400">
       {exportError}
     </p>{/if}
@@ -124,9 +143,10 @@
         </div>
         <div class="divide-y divide-border">
           {#each buckets as bucket (bucket.id)}
+            <div class="flex flex-wrap items-center gap-2 pr-4">
             <a
               href={`/buckets/${encodeURIComponent(bucket.id)}`}
-              class="flex flex-wrap items-center justify-between gap-3 p-4 hover:bg-accent/50 focus-visible:-outline-offset-2"
+              class="flex min-w-0 flex-1 basis-64 flex-wrap items-center justify-between gap-3 p-4 hover:bg-accent/50 focus-visible:-outline-offset-2"
               ><div class="min-w-0 flex-1 basis-44">
                 <p class="font-medium [overflow-wrap:anywhere]">{bucket.name}</p>
                 <p class="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
@@ -142,6 +162,11 @@
                 </p>
               </div></a
             >
+            {#if bound?.mode === 'durable' && !researchEdition}
+              <Button variant="outline" disabled={exporting} onclick={() => exportData(bucket.id)}
+                aria-label={'Экспорт событий в CSV — ' + bucket.id}>CSV</Button>
+            {/if}
+            </div>
           {/each}
         </div></Card
       >

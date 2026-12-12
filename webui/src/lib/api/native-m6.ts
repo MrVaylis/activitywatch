@@ -1,5 +1,6 @@
 import { ApiError, RequestSupersededError } from './errors';
 import { HttpApiTransport } from './http-transport';
+import { errorCode, transferError } from './native-archive';
 import { requireNativeEnvelope, validNativeId, validNativeDuration } from './native-data';
 import { validProfileId } from './native-appearance';
 import { presetCategoryConfig, researchEdition } from '../activity/research';
@@ -66,6 +67,8 @@ export function validResource<K extends M6Resource>(
 export function safeM6Error(error: unknown): M6Error {
   if (error instanceof M6Error) return error;
   if (error instanceof ApiError) {
+    if (['filtered_event_limit', 'archive_metadata_limit', 'privacy_rejected'].includes(errorCode(error)))
+      return new M6Error('rejected', transferError(error), error.status);
     if ([404, 405, 501].includes(error.status))
       return new M6Error(
         'unsupported',
@@ -289,6 +292,14 @@ export class NativeM6Client {
       result.receipt.resource !== key
     )
       throw badResponse();
+  }
+
+  async preferencesReceipt(profileId: string, requestId: string, signal: AbortSignal): Promise<void> {
+    await this.session('preferences', signal, profileId);
+    const result = await this.request(
+      `${prefix}/settings/preferences/receipts/${encodeURIComponent(requestId)}`, signal, profileId,
+    );
+    this.verifyReceipt(result, 'preferences', requestId);
   }
 
   async write<K extends M6Resource>(

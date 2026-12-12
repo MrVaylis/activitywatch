@@ -62,7 +62,8 @@ export interface ApiRequest {
   profileId?: string;
   /** Сохранять целые JSON-литералы вне безопасного диапазона JS как десятичные строки. */
   preserveLargeIntegers?: boolean;
-  exportFormat?: 'native-json' | 'research-json';
+  exportFormat?: 'native-json' | 'research-json' | 'native-csv';
+  rawJson?: string;
   signal: AbortSignal;
 }
 

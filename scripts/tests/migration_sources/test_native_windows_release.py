@@ -48,16 +48,25 @@ def fake_pe(path, machine=0x8664, magic=0x20B):
     header[section_offset:section_offset + 5] = b".text"
     struct.pack_into("<IIII", header, section_offset + 8, 0x200, 0x1000, 0x200, 0x200)
     struct.pack_into("<I", header, section_offset + 36, 0x60000020)
+    if magic == 0x20B:
+        struct.pack_into("<II", header, optional_offset + 120, 0x1100, 40)
+        struct.pack_into("<I", header, 0x300 + 12, 0x1140)
+        header[0x340:0x34d] = b"KERNEL32.dll\0"
     path.write_bytes(header)
 
 
 def source_fixture(root):
     root.mkdir()
+    shutil.copytree(ROOT / EVIDENCE["BUILDER"], root / EVIDENCE["BUILDER"])
+    for name in EVIDENCE["BUILD_SCRIPTS"]:
+        (root / name).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(ROOT / name, root / name)
     (root / ".aw-build-source-manifest").write_bytes(
         (f"root_commit={REVISION}\nroot_dirty=false\nroot_status_sha256=none\n"
          f"source_snapshot_sha256={SNAPSHOT}\nsubmodules:\n {'f' * 40} aw-server-rust\n").encode("utf-8")
     )
-    (root / "Cargo.lock").write_text('[[package]]\nname = "synthetic"\nversion = "0.1.0"\n', encoding="utf-8")
+    (root / "Cargo.lock").write_text('[[package]]\nname = "serde"\nversion = "0.1.0"\n'
+                                    'source = "registry+synthetic"\nchecksum = "' + "7" * 64 + '"\n', encoding="utf-8")
     (root / "webui").mkdir()
     (root / "webui/bun.lock").write_text(
         json.dumps({"packages": {"synthetic": ["synthetic@0.1.0", "", {}]}}), encoding="utf-8")
@@ -81,9 +90,15 @@ def webui_fixture(root):
 
 def toolchain_fixture():
     result = {key: "synthetic" for key in RELEASE["TOOLCHAIN_FIELDS"]}
-    result.update({"rust": "rustc 1.99.0 synthetic", "cargo": "cargo 1.99.0 synthetic",
+    result.update({"rust": "rustc 1.99.0 (b940084d7 2026-09-28)", "cargo": "cargo 1.99.0 synthetic",
                    "bun": "1.4.2", "node": "v22.17.0", "windows_target": "x86_64-pc-windows-gnu",
-                   "image_pin_status": "unverified-tags-and-apt-packages",
+                   "image_pin_status": "locked-inputs-runtime-unattested",
+                   "environment": {
+                       "lock_sha256": EVIDENCE["BUILDER_LOCK"], "installed_sha256": "1" * 64,
+                       "packages": EVIDENCE["builder_lock"](ROOT / EVIDENCE["BUILDER"])["debian"]["packages"],
+                       "components": sorted([name + "-x86_64-unknown-linux-gnu"
+                                             for name in ("cargo", "rustc", "rust-std", "rustfmt", "clippy")]
+                                            + ["rust-std-x86_64-pc-windows-gnu"])},
                    "tool_sha256": {name: "f" * 64 for name in RELEASE["TOOL_HASH_NAMES"]}})
     return result
 
@@ -96,12 +111,14 @@ def build_fixture(root, directory):
         fake_pe(directory / name)
     for name, relative in EVIDENCE["PACKAGING_INPUTS"].items():
         shutil.copyfile(root / relative, directory / name)
-    sbom = EVIDENCE["make_sbom"](root, VERSION)
+    imports = EVIDENCE["pe_inventory"](directory)
+    provenance["toolchain"] = toolchain_fixture()
+    sbom = EVIDENCE["make_sbom"](root, VERSION, imports)
     RELEASE["write_json"](directory / "sbom.cdx.json", sbom)
     evidence = {
         "schema": 4, "edition": "standard", "target": "x86_64-pc-windows-gnu", "version": VERSION,
         "revision": REVISION, "source_snapshot_sha256": SNAPSHOT, **provenance,
-        "source_preflight_sha256": EVIDENCE["source_digest"](provenance), "toolchain": toolchain_fixture(),
+        "source_preflight_sha256": EVIDENCE["source_digest"](provenance), "pe_imports": imports,
         "binaries": {name: RELEASE["sha256"](directory / name) for name in RELEASE["BINARIES"]},
         "webui": webui,
         "sbom_sha256": RELEASE["sha256"](directory / "sbom.cdx.json"),
@@ -127,6 +144,27 @@ def release_args(directory, destination):
                  "manifest_signer", "manifest_verifier"):
         setattr(args, name, name)
         setattr(args, name + "_arg", [])
+    args.repeat_input = directory.parent / "repeat"
+    shutil.copytree(directory, args.repeat_input)
+    args.review = directory.parent / "review.json"
+    review = RELEASE["review_template"](json.loads((directory / "native-build-evidence.json").read_bytes()),
+                                        args.expected_evidence_sha256,
+                                        json.loads((directory / "sbom.cdx.json").read_bytes()))
+    args.review_files = directory.parent / "review-files"
+    args.review_files.mkdir()
+
+    def store(content):
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        (args.review_files / digest).write_bytes(content.encode())
+        return digest
+
+    logs = [store(f"aw-native-complete evidence={args.expected_evidence_sha256} "
+                  f"cache_before={before} cache_after={'7' * 64}\n") for before in ("missing", "7" * 64)]
+    review.update(trust_test_log_sha256=logs, clean_builds_and_cache_reviewed=True,
+                  builder_provenance_reviewed=True, runtime_dependencies_and_licenses_approved=True)
+    review["license_text_sha256"] = dict.fromkeys(review["license_text_sha256"], store("synthetic license"))
+    RELEASE["write_json"](args.review, review)
+    args.expected_review_sha256 = RELEASE["sha256"](args.review)
     return args
 
 
@@ -197,6 +235,172 @@ def simulated_tools(*, fault=None):
 
 
 class NativeWindowsReleaseTests(unittest.TestCase):
+    def test_locked_builder_sources_and_recipe(self):
+        directory = ROOT / EVIDENCE["BUILDER"]
+        lock = EVIDENCE["builder_lock"](directory)
+        docker = (directory / "Dockerfile").read_text(encoding="utf-8")
+        self.assertEqual(lock["platform"], "linux/amd64")
+        self.assertEqual(set(lock["images"]), {"rust:1.99.0-bookworm", "node:22.17.0-bookworm-slim", "oven/bun:1.4.2"})
+        self.assertEqual([line.split()[1] for line in docker.splitlines() if line.startswith("FROM ")],
+                         [name + "@" + lock["images"][name] for name in
+                          ("oven/bun:1.4.2", "node:22.17.0-bookworm-slim", "rust:1.99.0-bookworm")])
+        debian = lock["debian"]
+        self.assertIn(debian["archive"] + " bookworm main", docker)
+        self.assertIn(debian["inrelease_sha256"], docker)
+        self.assertIn("signed-by=", docker)
+        self.assertNotIn("trusted=yes", docker)
+        packages = docker.split("apt-get install -y --no-install-recommends", 1)[1].split(";", 1)[0]
+        self.assertCountEqual(packages.replace("\\", "").split(),
+                              [name + "=" + value for name, value in debian["packages"].items()])
+        self.assertEqual(set(lock["rust"]["components"]), {"clippy-preview", "rustfmt-preview", "rust-std"})
+        self.assertEqual(lock["rust"]["components"]["rust-std"]["target"], EVIDENCE["TARGET"])
+        for component in lock["rust"]["components"].values():
+            self.assertRegex(component["sha256"], r"^[0-9a-f]{64}$")
+        native = (ROOT / "scripts/migration/build-native-windows.sh").read_text(encoding="utf-8")
+        self.assertIn("CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never", native)
+        self.assertIn("--no-insert-timestamp", native)
+        self.assertNotIn("cargo clean", native)
+
+    def test_rust_archive_mismatch_without_installing(self):
+        helper = runpy.run_path(str(ROOT / EVIDENCE["BUILDER"] / "install.py"))
+        with tempfile.TemporaryDirectory() as temporary, mock.patch(
+                "urllib.request.urlopen", return_value=io.BytesIO(b"changed")):
+            with self.assertRaisesRegex(ValueError, "distribution digest"):
+                helper["download"]("https://example.invalid", Path(temporary) / "archive", "0" * 64)
+
+    def test_runtime_package_and_component_probe(self):
+        environment = toolchain_fixture()["environment"]
+        rows = [f"{name}:amd64\t{version}\tinstalled" for name, version in environment["packages"].items()]
+        components = environment["components"]
+        lock = EVIDENCE["builder_lock"](ROOT / EVIDENCE["BUILDER"])
+        for fault in ("none", "version", "component"):
+            with self.subTest(fault=fault):
+                packages = rows if fault != "version" else [*rows[1:], "other\t1\tinstalled",
+                                                            rows[0].split("\t")[0] + "\twrong\tinstalled"]
+                rust = components if fault != "component" else components[:-1]
+                probe = mock.Mock(side_effect=[SimpleNamespace(stdout="\n".join(lines))
+                                               for lines in (packages, rust)])
+                with mock.patch.dict(EVIDENCE["installed_environment"].__globals__, {
+                        "builder_lock": lambda _: lock, "source_file_sha256": lambda _: lock["rust"]["sha256"],
+                        "subprocess": SimpleNamespace(run=probe, DEVNULL=None)}):
+                    if fault == "none":
+                        measured = EVIDENCE["installed_environment"]()
+                        self.assertEqual(measured["packages"], environment["packages"])
+                        self.assertEqual(measured["components"], components)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "builder environment"):
+                            EVIDENCE["installed_environment"]()
+
+    def test_reject_modified_builder_and_runtime(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source, build = base / "source", base / "build"
+            evidence = build_fixture(source, build)
+            for relative in [*EVIDENCE["BUILD_SCRIPTS"], *(EVIDENCE["BUILDER"] + "/" + name
+                             for name in ("Dockerfile", "install.py", "builder.lock.json"))]:
+                with self.subTest(relative=relative):
+                    path = source / relative
+                    saved = path.read_bytes()
+                    path.write_bytes(saved + b"\n")
+                    with self.assertRaisesRegex(ValueError, "[Bb]uilder"):
+                        check_fixture(build)
+                    path.write_bytes(saved)
+            for field in ("components", "packages", "lock_sha256", "installed_sha256"):
+                with self.subTest(field=field):
+                    toolchain = toolchain_fixture()
+                    toolchain["environment"][field] = "incorrect"
+                    provenance = EVIDENCE["source_provenance"](source, REVISION, SNAPSHOT)
+                    provenance["toolchain"] = toolchain
+                    evidence.update(toolchain=toolchain, source_preflight_sha256=EVIDENCE["source_digest"](provenance))
+                    RELEASE["write_json"](build / "native-build-evidence.json", evidence)
+                    with self.assertRaisesRegex(ValueError, "builder environment"):
+                        check_fixture(build)
+
+    def test_pe_direct_and_delay_imports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fake.exe"
+            fake_pe(path)
+            data = bytearray(path.read_bytes())
+            struct.pack_into("<II", data, 152 + 112 + 13 * 8, 0x1160, 64)
+            struct.pack_into("<II", data, 0x360, 1, 0x11a0)
+            data[0x3a0:0x3ab] = b"USER32.DLL\0"
+            path.write_bytes(data)
+            self.assertEqual(RELEASE["pe_imports"](path), ["kernel32.dll", "user32.dll"])
+            for offset, value in ((0x360, 0), (0x364, 0x3000), (0x380, 1), (0x3a0, 47)):
+                changed = data.copy()
+                struct.pack_into("<I", changed, offset, value)
+                path.write_bytes(changed)
+                with self.assertRaises(ValueError):
+                    RELEASE["pe_imports"](path)
+
+    def test_synthetic_comparison_never_signs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source, build = base / "source", base / "build"
+            evidence = build_fixture(source, build)
+            args = release_args(build, base / "release")
+            output = io.StringIO()
+            with mock.patch.dict(RELEASE["main"].__globals__, {"run_tool": mock.Mock()}) as env:
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(RELEASE["main"](["compare", "--input", str(build), "--repeat-input",
+                        str(args.repeat_input), "--source-root", str(source), "--expected-revision", REVISION,
+                        "--expected-snapshot", SNAPSHOT]), 0)
+                template = json.loads(output.getvalue())
+                self.assertEqual(set(template["license_text_sha256"]),
+                                 {"pkg:cargo/serde@0.1.0", "pkg:npm/synthetic@0.1.0", "windows:kernel32.dll"})
+                self.assertFalse(template["builder_provenance_reviewed"])
+                RELEASE["write_json"](args.review, template)
+                args.expected_review_sha256 = RELEASE["sha256"](args.review)
+                with self.assertRaises(ValueError):
+                    RELEASE["release"](args)
+                env["run_tool"].assert_not_called()
+            evidence["pe_imports"]["aw-agent.exe"] = []
+            RELEASE["write_json"](build / "native-build-evidence.json", evidence)
+            with self.assertRaisesRegex(ValueError, "PE imports"):
+                check_fixture(build)
+
+    def test_review_and_repeat_are_required_before_signing(self):
+        for fault in ("same", "binary", "extra", "review", "licenses", "logs", "builder", "runtime", "candidate",
+                      "license-content", "log-content", "cache"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                build = base / "build"
+                build_fixture(base / "source", build)
+                args = release_args(build, base / "release")
+                review = json.loads(args.review.read_bytes())
+                if fault == "same":
+                    args.repeat_input = build
+                elif fault == "binary":
+                    (args.repeat_input / "aw-agent.exe").write_bytes(b"changed")
+                elif fault == "extra":
+                    (args.repeat_input / "aw-server.exe").write_bytes(b"extra")
+                elif fault == "review":
+                    args.expected_review_sha256 = "0" * 64
+                elif fault == "license-content":
+                    (args.review_files / review["license_text_sha256"]["windows:kernel32.dll"]).write_bytes(b"other")
+                elif fault == "log-content":
+                    (args.review_files / review["trust_test_log_sha256"][0]).write_bytes(b"other")
+                else:
+                    if fault == "licenses":
+                        del review["license_text_sha256"]["windows:kernel32.dll"]
+                    elif fault == "logs":
+                        review["trust_test_log_sha256"] = ["1" * 64] * 2
+                    elif fault == "cache":
+                        review["trust_test_log_sha256"].reverse()
+                    elif fault == "builder":
+                        review["builder_provenance_reviewed"] = False
+                    elif fault == "runtime":
+                        review["runtime_dependencies_and_licenses_approved"] = False
+                    else:
+                        review["evidence_sha256"] = "9" * 64
+                    RELEASE["write_json"](args.review, review)
+                    args.expected_review_sha256 = RELEASE["sha256"](args.review)
+                with mock.patch.dict(RELEASE["release"].__globals__, {"run_tool": mock.Mock()}) as env:
+                    with self.assertRaises(ValueError):
+                        RELEASE["release"](args)
+                    env["run_tool"].assert_not_called()
+                self.assertFalse(args.output.exists())
+
     def test_strict_runtime_architecture(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "test.exe"
@@ -239,7 +443,8 @@ class NativeWindowsReleaseTests(unittest.TestCase):
         self.assertEqual(props["aw:runtimeDependencyClosure"], "not-verified")
         self.assertEqual(props["aw:licenseAudit"], "not-performed")
         evidence = {
-            "version": VERSION,
+            "version": VERSION, "pe_imports": None, "toolchain": toolchain_fixture(),
+            "builder_inputs": EVIDENCE["builder_inputs"](ROOT),
             "native_graph_sha256": (ROOT / EVIDENCE["GRAPH_PIN"]).read_text(encoding="ascii").strip(),
             "locks": {name: RELEASE["sha256"](ROOT / name) for name in EVIDENCE["LOCKS"]},
             "packaging_inputs": {name: RELEASE["sha256"](ROOT / relative)
@@ -320,14 +525,16 @@ class NativeWindowsReleaseTests(unittest.TestCase):
                 fake_pe(binaries / name)
             arguments = ["--root", str(source), "--revision", REVISION, "--snapshot", SNAPSHOT, "--version", VERSION]
             stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout):
-                self.assertEqual(EVIDENCE["main"]([*arguments, "--preflight"]), 0)
+            with contextlib.redirect_stdout(stdout), mock.patch.dict(
+                    EVIDENCE["main"].__globals__, {"collect_toolchain": lambda *_: toolchain_fixture()}):
+                self.assertEqual(EVIDENCE["main"]([*arguments, "--rust", "synthetic", "--bun", "1.4.2",
+                                                   "--node", "v22.17.0", "--preflight"]), 0)
             expected = stdout.getvalue().strip()
             webui = webui_fixture(source)
             with mock.patch.dict(EVIDENCE["main"].__globals__, {"collect_toolchain": lambda *_: toolchain_fixture()}):
                 self.assertEqual(EVIDENCE["main"]([
                     *arguments, "--binaries", str(binaries), "--output", str(output),
-                    "--rust", "rustc 1.99.0 synthetic", "--bun", "1.4.2", "--node", "v22.17.0",
+                    "--rust", "rustc 1.99.0 (b940084d7 2026-09-28)", "--bun", "1.4.2", "--node", "v22.17.0",
                     "--expected-source-sha256", expected,
                     "--expected-webui-manifest-sha256", webui["version_manifest_sha256"],
                     "--expected-native-graph-sha256", "b" * 64,
@@ -487,6 +694,8 @@ class NativeWindowsReleaseTests(unittest.TestCase):
         arguments = ["--input", "input", "--output", "output", "--expected-evidence-sha256", "0" * 64,
                      "--expected-revision", REVISION, "--expected-snapshot", SNAPSHOT,
                      "--expected-authenticode-sha256", AUTHENTICODE, "--expected-manifest-key-sha256", MANIFEST_KEY,
+                     "--repeat-input", "repeat", "--review", "review", "--review-files", "files",
+                     "--expected-review-sha256", "1" * 64,
                      "--expected-compiler-sha256", COMPILER]
         with mock.patch.dict(RELEASE["main"].__globals__, {"release": mock.Mock()}) as patched:
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

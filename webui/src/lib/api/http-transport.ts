@@ -48,7 +48,7 @@ export class HttpApiTransport implements ApiTransport {
         throw new ApiError(409, 'Запрос не соответствует выбранному native профилю.');
       }
     }
-    if (request.body !== undefined) headers.set('Content-Type', 'application/json');
+    if (request.body !== undefined || request.rawJson !== undefined) headers.set('Content-Type', 'application/json');
     if (profileId !== undefined) headers.set('X-AW-Profile-Id', profileId);
     if (version !== undefined) headers.set('X-AW-Product-Version', version);
     if (this.bearerToken) headers.set('Authorization', `Bearer ${this.bearerToken}`);
@@ -56,7 +56,7 @@ export class HttpApiTransport implements ApiTransport {
     const response = await this.fetcher(`${this.baseUrl.replace(/\/$/, '')}${path}`, {
       method: request.method,
       headers,
-      body: request.body === undefined ? undefined : JSON.stringify(request.body),
+      body: request.rawJson ?? (request.body === undefined ? undefined : JSON.stringify(request.body)),
       credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'error',
@@ -68,7 +68,9 @@ export class HttpApiTransport implements ApiTransport {
       throw new ApiError(409, 'Версия выбранного native Engine не подтверждена.');
     }
     if (response.status === 204 || response.status === 304) return undefined as T;
-    const responseText = await response.text();
+    const responseText = request.exportFormat && response.ok
+      ? new TextDecoder('utf-8', { fatal: true }).decode(await response.arrayBuffer())
+      : await response.text();
     if (!response.ok) {
       throw new ApiError(response.status, responseText || response.statusText);
     }
@@ -76,6 +78,13 @@ export class HttpApiTransport implements ApiTransport {
 
     const contentType = response.headers.get('content-type') ?? '';
     if (request.exportFormat) {
+      if (response.status !== 200) throw new ApiError(502, 'Получен неполный файл.');
+      if (request.exportFormat === 'native-csv') {
+        if (!/^text\/csv;\s*charset=utf-8$/i.test(contentType) ||
+            response.headers.get('content-disposition') !== 'attachment; filename="aw-bucket-export.csv"' ||
+            response.headers.has('x-aw-export-policy')) throw new ApiError(502, 'Ожидался файл CSV в UTF-8.');
+        return responseText as T;
+      }
       if (!contentType.startsWith('application/json') ||
           !response.headers.get('content-disposition')?.startsWith('attachment;') ||
           (request.exportFormat === 'research-json' &&
