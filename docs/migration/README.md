@@ -1,6 +1,6 @@
 # Полная миграция ActivityWatch
 
-Статус на 07.12.2026: M0 продолжается; подготовлены инвентари, синтетические данные, Windows и изолированный Linux baseline 53 API cases. P01–P08 и продуктовый scope утверждены: основной `/api/v1`, все 209 UI cases, расширенный Query Explorer, Windows x64 first и последующий Linux. P09, полный baseline Q1–Q4, оставшийся denominator и приёмка G0–G9 открыты. [Решения](baseline/DECISIONS.md), [архитектура](ARCHITECTURE.md), [актуальный backlog](ROADMAP.md).
+Статус документации на 17.12.2026 (последнее зафиксированное runtime evidence — 12.12.2026): M0–M7 реализованы частично, M8–M9 запланированы. Подготовлены инвентари, синтетические данные, Windows и изолированный Linux baseline по 53 API cases для каждого исторического сервера. P01–P08 и scope первого выпуска утверждены: основной `/api/v1`, 209 обязательных UI cases, расширенный Query Explorer, новый изолированный plaintext-профиль и Windows x64 first. Полная совместимость `/api/0`, автоматическая миграция legacy-профиля и SQLCipher в scope первого выпуска не входят. P09, часть ADR, полный baseline Q1–Q4, критерии/denominator и приёмка G0–G9 открыты. Прогресс реализации не означает прохождение gates; `RELEASE_NO_GO`. [Решения](baseline/DECISIONS.md), [архитектура](ARCHITECTURE.md), [backlog](ROADMAP.md), [verification matrix](VERIFICATION-MATRIX.md) и [evidence](baseline/STATUS.md).
 
 ## Навигация
 
@@ -17,6 +17,23 @@
 
 Существующая настройка путей описана в [STORAGE.md](../../STORAGE.md), пример — [paths.example.toml](../../paths.example.toml). Они остаются источниками действующего контракта до его проверенной миграции.
 
+## Реализованные срезы и границы доказательств
+
+| Область | Наличие в исходниках / подтверждения | Открытые условия |
+|---|---|---|
+| M1 / контракты | Корневой Rust workspace, `aw-config`, `aw-contracts`, схемы и проверка типов | Полная консолидация, ADR-002, аудит графа и G1 |
+| M2–M3 / native Engine | `apps/aw-engine`: Axum `/api/v1`, synthetic/read-only и отдельный native durable SQLite-профиль, receipts, повтор операций, `profile_id` и `profile-bound` маршруты. Встроенный WebUI доступен через feature `embedded-webui` | Полный oracle API/Query, fault-injection и backup/restore, решения ADR-003/P09, G2/G3 |
+| M4–M5 / Windows Agent | На зафиксированной ревизии 12.12.2026: 71 Windows library test PASS и 21 CLI smoke PASS, включая два изолированных профиля и корректное завершение тестовых Engine | Интерактивный Agent/collectors/tray, OS transitions, ресурсные Q1/Q3 и G4/G5 |
+| M6 / WebUI | SvelteKit, native API-клиент, Activity/Timeline/Buckets/Trends, Query Explorer и синтетические/встроенные режимы | Исполнение всех 209 UI cases, браузерная/платформенная матрица, accessibility, DST, G6 |
+| M7 / опциональные модули | Отдельные реализации Tauri, Notify и Sync; интеграционные срезы | Полная проверка runtime и политик, G7 |
+| M8–M9 / выпуск | Документы для native Windows x64 packaging и acceptance | Подпись, полный security audit, 72-часовой soak, восстановление и явное решение владельца; G8/G9 |
+
+**Не смешивать статусы.** Unit/smoke PASS относится только к зафиксированным ревизиям и указанным fixtures; он не доказывает release readiness, выполнение всех требований матрицы или прохождение обязательной платформенной приёмки. Для актуального состояния реализации сверяйте [описание Engine](../../apps/aw-engine/README.md), [verification matrix](VERIFICATION-MATRIX.md) и [STATUS](baseline/STATUS.md). Исторические результаты и неактуальные формулировки в roadmap не заменяют эти источники.
+
+## Сборки и эксплуатационная безопасность
+
+В форке запрещены GitHub Actions/автоматический CI и публикация релизов по push. Сборка и требующие компиляции проверки проводятся **вручную на `trust-test`**, с проверенным SSH host key, отдельным checkout, pinned dependencies, синтетическими профилями и журналом evidence. При недоступности или непроверенной идентичности хоста ставьте `BLOCKED`, не переносите сборку на другую машину. Правила — [AGENTS.md](../../AGENTS.md), команды — [BUILD.md](BUILD.md). Никакие рабочие профили или данные пользователя не должны участвовать в тестах.
+
 ## Порядок работы
 
 1. Начать с M0 в roadmap, зафиксировать воспроизводимый baseline и публичные контракты.
@@ -29,4 +46,4 @@
 
 ## Проверка проектного плана
 
-Три независимых исследовательских поручения охватили сервер/SQLite/API, native runtime/packaging и Web UI. Ключевые утверждения сверены с текущими исходниками. Дополнительный reviewer первоначальной редакции выявил 2 P0, 6 P1 и 2 P2. В текущей редакции усилены требования к полному состоянию профиля и reverse migration после записи, acknowledgement, SQLCipher, физическому ownership, URL boundaries, трассируемости UI, неизменности candidate artifact, статистической методике и evidence ledger. Это устранение пробелов в проектной документации; фактические риски закрываются только проверками реализации и отдельной приёмкой. Roadmap разрешает начать M0; cutover и release остаются заблокированными до соответствующих gates.
+Три независимых исследовательских поручения охватили сервер/SQLite/API, native runtime/packaging и Web UI. Ключевые утверждения сверены с текущими исходниками. Дополнительный reviewer первоначальной редакции выявил 2 P0, 6 P1 и 2 P2. В текущей редакции усилены требования к полному состоянию профиля и reverse migration после записи, acknowledgement, SQLCipher, физическому ownership, URL boundaries, трассируемости UI, неизменности candidate artifact, статистической методике и evidence ledger. Это устранение пробелов в проектной документации; фактические риски закрываются только проверками реализации и отдельной приёмкой. Roadmap определяет этапы M0–M9; частичная реализация уже существует, но cutover и release остаются заблокированными до соответствующих gates.
